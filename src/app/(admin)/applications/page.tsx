@@ -4,6 +4,8 @@ import { can } from "@/lib/roles";
 import {
   APP_STATUSES,
   CURRENT_INTAKE,
+  PREF_LABEL,
+  PREF_RANKS,
   REPLIES,
   STATUS_LABEL,
   TEAMS,
@@ -11,11 +13,15 @@ import {
   filterQuery,
   matches,
   parseFilters,
+  preferenceEntries,
   replyMailto,
+  safeHttpUrl,
+  singleAnswer,
   teamAnswers,
   whatsappLink,
   type Application,
   type ReplyKind,
+  type TeamAnswer,
 } from "@/lib/applications";
 import { createClient } from "@/lib/supabase/server";
 import { setStatusAction } from "../inbox-actions";
@@ -33,10 +39,38 @@ const tone: Record<string, string> = {
   rejected: "bg-ink/15 text-ink",
 };
 
+function PrefSection({
+  heading,
+  tools,
+  answers,
+}: {
+  heading: string;
+  tools: string | null | undefined;
+  answers: TeamAnswer[];
+}) {
+  if (!tools && answers.length === 0) return null;
+  return (
+    <div className="min-w-0 space-y-2 border-l-2 border-ink/20 pl-3 md:col-span-2">
+      <p className={label}>{heading}</p>
+      {tools && (
+        <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+          <span className="font-medium text-ink/70">Tools:</span> {tools}
+        </p>
+      )}
+      {answers.map((x, i) => (
+        <div key={i} className="min-w-0 pt-1">
+          <p className="text-ink/60 [overflow-wrap:anywhere]">{x.q}</p>
+          <p className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{x.a}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default async function Applications({
   searchParams,
 }: {
-  searchParams: Promise<{ status?: string; team?: string; intake?: string; q?: string }>;
+  searchParams: Promise<{ status?: string; team?: string; pref?: string; intake?: string; q?: string }>;
 }) {
   const me = await requireCan("read_signups");
   const triage = can(me.role, "triage_signups");
@@ -86,6 +120,16 @@ export default async function Applications({
           </select>
         </label>
         <label className="block">
+          <span className={label}>Preference</span>
+          <select name="pref" defaultValue={f.pref} className="mt-1 block h-10 border-2 border-ink bg-paper px-2">
+            {PREF_RANKS.map((r) => (
+              <option key={r} value={r}>
+                {PREF_LABEL[r]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="block">
           <span className={label}>Intake</span>
           <select name="intake" defaultValue={f.intake} className="mt-1 block h-10 border-2 border-ink bg-paper px-2">
             {intakes.map((i) => (
@@ -99,8 +143,8 @@ export default async function Applications({
         <button type="submit" className="h-10 bg-ink px-4 text-sm font-medium text-paper transition-colors hover:bg-clay-deep">
           Apply filters
         </button>
-        {(f.q || f.team !== "all" || f.intake !== CURRENT_INTAKE) && (
-          <Link href={`/applications${filterQuery({ ...f, q: "", team: "all", intake: CURRENT_INTAKE })}`} className="h-10 px-2 text-sm leading-10 underline underline-offset-4">
+        {(f.q || f.team !== "all" || f.pref !== "all" || f.intake !== CURRENT_INTAKE) && (
+          <Link href={`/applications${filterQuery({ ...f, q: "", team: "all", pref: "all", intake: CURRENT_INTAKE })}`} className="h-10 px-2 text-sm leading-10 underline underline-offset-4">
             Clear
           </Link>
         )}
@@ -120,6 +164,19 @@ export default async function Applications({
         {rows.map((a) => {
           const wa = whatsappLink(a.phone);
           const reply = (a.status in REPLIES ? a.status : null) as ReplyKind | null;
+          const prefs = preferenceEntries(a);
+          const links = (
+            [
+              ["Resume", safeHttpUrl(a.resume_url)],
+              ["GitHub", safeHttpUrl(a.github_url)],
+              ["LinkedIn", safeHttpUrl(a.linkedin_url)],
+              ["Portfolio", safeHttpUrl(a.portfolio_url)],
+            ] as [string, string | null][]
+          ).filter((pair): pair is [string, string] => Boolean(pair[1]));
+          const ans2 = singleAnswer(a.team_2_answer);
+          const ans3 = singleAnswer(a.team_3_answer);
+          const primaryAnswers = teamAnswers(a);
+
           return (
             <li key={a.id} id={`a-${a.id}`} className="border-2 border-ink p-4">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -129,7 +186,10 @@ export default async function Applications({
                     {STATUS_LABEL[a.status as keyof typeof STATUS_LABEL] ?? a.status}
                   </span>
                 </p>
-                <p className={label}>{when(a.created_at)} IST</p>
+                <p className={label}>
+                  {when(a.created_at)} IST
+                  {a.intake && a.intake !== CURRENT_INTAKE ? ` · intake ${a.intake}` : ""}
+                </p>
               </div>
               <p className="mt-1 text-sm text-ink/70">
                 {a.reg_no} · {a.department} · {a.year} · <a className="underline underline-offset-2" href={`mailto:${a.email}`}>{a.email}</a>
@@ -148,16 +208,86 @@ export default async function Applications({
                 )}
               </p>
 
-              <div className="mt-3 grid gap-3 text-sm md:grid-cols-[12rem_1fr]">
-                <p className={label}>Team</p>
-                <p>{a.team ?? "—"}{a.intake && a.intake !== CURRENT_INTAKE ? <span className="text-ink/60"> · intake {a.intake}</span> : null}</p>
-                {/* team questions (migration 0016): the question is long, so it gets the full width */}
-                {teamAnswers(a).map((x, i) => (
-                  <div key={i} className="border-l-2 border-ink/15 pl-3 md:col-span-2">
-                    <p className="text-ink/60">{x.q}</p>
-                    <p className="mt-1 whitespace-pre-wrap">{x.a}</p>
+              {links.length > 0 && (
+                <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm">
+                  {links.map(([title, href]) => (
+                    <a key={title} href={href} target="_blank" rel="noopener noreferrer" className="font-medium underline underline-offset-2 hover:text-clay-deep">
+                      {title} ↗
+                    </a>
+                  ))}
+                </p>
+              )}
+
+              <div className="mt-3 grid gap-3 text-sm md:grid-cols-[12rem_minmax(0,1fr)]">
+                <p className={label}>Preferences</p>
+                <div className="flex min-w-0 flex-wrap gap-2">
+                  {prefs.length > 0 ? (
+                    prefs.map((p) => {
+                      const hit = f.team !== "all" && p.team === f.team && (f.pref === "all" || f.pref === p.rank);
+                      return (
+                        <span
+                          key={p.rank}
+                          className={
+                            hit
+                              ? "bg-clay px-2 py-0.5 font-mono text-xs font-medium text-ink"
+                              : "border border-ink/30 px-2 py-0.5 font-mono text-xs text-ink/80"
+                          }
+                        >
+                          {p.label}: {p.team}
+                        </span>
+                      );
+                    })
+                  ) : (
+                    <span>—</span>
+                  )}
+                </div>
+
+                <PrefSection
+                  heading={`1st preference · ${a.team ?? "Team"}`}
+                  tools={a.tools}
+                  answers={primaryAnswers}
+                />
+                {a.team_2 && (
+                  <PrefSection
+                    heading={`2nd preference · ${a.team_2}`}
+                    tools={a.team_2_tools}
+                    answers={ans2 ? [ans2] : []}
+                  />
+                )}
+                {a.team_3 && (
+                  <PrefSection
+                    heading={`3rd preference · ${a.team_3}`}
+                    tools={a.team_3_tools}
+                    answers={ans3 ? [ans3] : []}
+                  />
+                )}
+
+                {a.other_club !== null && a.other_club !== undefined && (
+                  <div className="contents">
+                    <p className={label}>Other clubs</p>
+                    {a.other_club ? (
+                      <div className="min-w-0 space-y-1.5 border-l-2 border-ink/15 pl-3">
+                        <p className="[overflow-wrap:anywhere]">
+                          <span className="font-medium">{a.other_club_name}</span>
+                          {a.other_club_role ? ` · ${a.other_club_role}` : ""}
+                        </p>
+                        {a.other_club_work && (
+                          <p className="whitespace-pre-wrap text-ink/80 [overflow-wrap:anywhere]">
+                            <span className="font-medium text-ink">Projects / events:</span> {a.other_club_work}
+                          </p>
+                        )}
+                        {a.other_club_learnings && (
+                          <p className="whitespace-pre-wrap text-ink/80 [overflow-wrap:anywhere]">
+                            <span className="font-medium text-ink">Learnings:</span> {a.other_club_learnings}
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-ink/60">No</p>
+                    )}
                   </div>
-                ))}
+                )}
+
                 {(
                   [
                     ["Wants to build or learn", a.build],
@@ -170,7 +300,7 @@ export default async function Applications({
                   v ? (
                     <div key={k} className="contents">
                       <p className={label}>{k}</p>
-                      <p className="whitespace-pre-wrap">{v}</p>
+                      <p className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{v}</p>
                     </div>
                   ) : null,
                 )}

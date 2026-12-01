@@ -1,7 +1,7 @@
 import { requireCan } from "@/lib/auth";
 import { toCsv } from "@/lib/csv";
 import { INBOXES, isInbox } from "@/lib/inbox";
-import { answersText, matches, parseFilters, type Application } from "@/lib/applications";
+import { answersText, matches, parseFilters, singleAnswerText, type Application } from "@/lib/applications";
 import { createClient } from "@/lib/supabase/server";
 
 /** CSV download of one sign-up list. Admin only; the database applies row level security too. */
@@ -20,7 +20,16 @@ export async function GET(req: Request, { params }: { params: Promise<{ table: s
     const f = parseFilters(Object.fromEntries(new URL(req.url).searchParams));
     rows = rows
       .filter((r) => matches(r as unknown as Application, f))
-      .map((r) => ({ ...r, answers: answersText(r as unknown as Application) })); // readable text, not JSON
+      .map((r) => {
+        const app = r as unknown as Application;
+        return {
+          ...r,
+          answers: answersText(app), // readable text, not JSON
+          team_2_answer: singleAnswerText(app.team_2_answer),
+          team_3_answer: singleAnswerText(app.team_3_answer),
+          other_club: app.other_club == null ? "" : app.other_club ? "Yes" : "No",
+        };
+      });
   }
 
   const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());

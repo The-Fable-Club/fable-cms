@@ -127,6 +127,11 @@ describe("applications (live writes by visitors)", () => {
         ...person(n),
         phone: "+91 90000 00000",
         team: "Agentic AI",
+        team_2: "Web Development",
+        tools: "Python, Claude Code",
+        team_2_tools: "React, Git",
+        team_2_answer: { q: "Have you built a site before?", a: "Yes, I built a small campus site using React." },
+        other_club: false,
         build: "An agent that plans my week.",
         why: "Testing the live application path end to end.",
         task: "A test answer to the short task, long enough to count.",
@@ -144,10 +149,15 @@ describe("applications (live writes by visitors)", () => {
     expect(await code(await app("app2", { why: "short" }))).toBe("23514");
     expect(await code(await app("app2", { status: "accepted" }))).toBe("42501");
   });
-  // 0008: recruitment rules
-  it("needs every answer, and a real phone number", async () => {
+  // 0008 + 0020: recruitment rules
+  it("needs every required answer, distinct preferences, valid links and conditional other-club fields", async () => {
     expect(await code(await app("app4", { reg_no: "25ZZZ0004", task: null }))).toBe("23514");
     expect(await code(await app("app4", { reg_no: "25ZZZ0004", team: null }))).toBe("23514");
+    expect(await code(await app("app4", { reg_no: "25ZZZ0004", team: "Not sure yet" }))).toBe("23514");
+    expect(await code(await app("app4", { reg_no: "25ZZZ0004", team_2: "Agentic AI" }))).toBe("23514");
+    expect(await code(await app("app4", { reg_no: "25ZZZ0004", team_2: null }))).toBe("23514");
+    expect(await code(await app("app4", { reg_no: "25ZZZ0004", github_url: "javascript:alert(1)" }))).toBe("23514");
+    expect(await code(await app("app4", { reg_no: "25ZZZ0004", other_club: true }))).toBe("23514");
     expect(await code(await app("app4", { reg_no: "25ZZZ0004", phone: "call me" }))).toBe("23514");
   });
   it("allows one application per registration number per intake", async () => {

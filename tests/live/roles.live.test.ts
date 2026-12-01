@@ -69,7 +69,14 @@ beforeAll(async () => {
   draftEventId = (await client.query(newEvent("zz-role-draft", true).sql, newEvent("zz-role-draft", true).params)).rows[0].id;
   appId = (
     await client.query(
-      `insert into applications (name, reg_no, email, department, year, phone, team, build, why, task, intake) values ('Zz Role','25ZZZ0901','zz-role@example.com','Testing','2nd','9000000000','Projects','Something to build','Testing the role policies thoroughly.','A test answer to the short task, long enough.','zz-test') returning id`,
+      `insert into applications (
+         name, reg_no, email, department, year, phone, team, team_2, tools, team_2_tools, team_2_answer, other_club, build, why, task, intake
+       ) values (
+         'Zz Role', '25ZZZ0901', 'zz-role@example.com', 'Testing', '2nd', '9000000000',
+         'Cloud DevOps & Security', 'Web Development', 'Linux, Docker', 'Next.js, Git',
+         '{"q":"Built a site?","a":"Yes, built a small static site for testing."}'::jsonb,
+         false, 'Something to build', 'Testing the role policies thoroughly.', 'A test answer to the short task, long enough.', 'zz-test'
+       ) returning id`,
     )
   ).rows[0].id;
 });
