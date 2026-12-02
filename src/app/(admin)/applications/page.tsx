@@ -70,11 +70,15 @@ function PrefSection({
 export default async function Applications({
   searchParams,
 }: {
-  searchParams: Promise<{ status?: string; team?: string; pref?: string; intake?: string; q?: string }>;
+  searchParams: Promise<{ status?: string; team?: string; pref?: string; intake?: string; q?: string; expand?: string }>;
 }) {
   const me = await requireCan("read_signups");
   const triage = can(me.role, "triage_signups");
-  const f = parseFilters(await searchParams);
+  const sp = await searchParams;
+  const f = parseFilters(sp);
+  // cards are folded to a summary unless "Expand all" is on; it rides along in every link so filters keep it
+  const expand = sp.expand === "1";
+  const keep = (href: string, on = expand) => (on ? `${href}${href.includes("?") ? "&" : "?"}expand=1` : href);
 
   const supabase = await createClient();
   const { data, error } = await supabase.from("applications").select("*").order("created_at", { ascending: false }).limit(2000);
@@ -106,6 +110,7 @@ export default async function Applications({
       {/* filters: plain GET form, so a view can be bookmarked or shared */}
       <form method="get" className="flex flex-wrap items-end gap-3 border-2 border-ink p-4">
         {f.status !== "all" && <input type="hidden" name="status" value={f.status} />}
+        {expand && <input type="hidden" name="expand" value="1" />}
         <label className="block min-w-52 flex-1">
           <span className={label}>Search name, reg. no., email or department</span>
           <input name="q" defaultValue={f.q} className="mt-1 block h-10 w-full border-2 border-ink bg-paper px-2" />
@@ -144,19 +149,26 @@ export default async function Applications({
           Apply filters
         </button>
         {(f.q || f.team !== "all" || f.pref !== "all" || f.intake !== CURRENT_INTAKE) && (
-          <Link href={`/applications${filterQuery({ ...f, q: "", team: "all", pref: "all", intake: CURRENT_INTAKE })}`} className="h-10 px-2 text-sm leading-10 underline underline-offset-4">
+          <Link href={keep(`/applications${filterQuery({ ...f, q: "", team: "all", pref: "all", intake: CURRENT_INTAKE })}`)} className="h-10 px-2 text-sm leading-10 underline underline-offset-4">
             Clear
           </Link>
         )}
       </form>
 
-      <nav aria-label="Filter by step" className="flex flex-wrap gap-2">
-        {(["all", ...APP_STATUSES] as const).map((s) => (
-          <Link key={s} href={`/applications${filterQuery(f, { status: s })}`} aria-current={f.status === s ? "page" : undefined} className={chip}>
-            {s === "all" ? "All" : STATUS_LABEL[s]} ({counts[s]})
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <nav aria-label="Filter by step" className="flex flex-wrap gap-2">
+          {(["all", ...APP_STATUSES] as const).map((s) => (
+            <Link key={s} href={keep(`/applications${filterQuery(f, { status: s })}`)} aria-current={f.status === s ? "page" : undefined} className={chip}>
+              {s === "all" ? "All" : STATUS_LABEL[s]} ({counts[s]})
+            </Link>
+          ))}
+        </nav>
+        {rows.length > 0 && (
+          <Link href={keep(`/applications${filterQuery(f)}`, !expand)} className="text-sm underline underline-offset-4 hover:text-clay-deep">
+            {expand ? "Collapse all" : "Expand all"}
           </Link>
-        ))}
-      </nav>
+        )}
+      </div>
 
       {rows.length === 0 && !error && <p className="text-ink/60">Nothing here.</p>}
 
@@ -178,136 +190,151 @@ export default async function Applications({
           const primaryAnswers = teamAnswers(a);
 
           return (
-            <li key={a.id} id={`a-${a.id}`} className="border-2 border-ink p-4">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <p className="flex flex-wrap items-center gap-3 text-lg font-semibold">
-                  {a.name}
-                  <span className={`px-2 py-0.5 font-mono text-[11px] font-normal uppercase tracking-wider ${tone[a.status] ?? "bg-ink/10"}`}>
-                    {STATUS_LABEL[a.status as keyof typeof STATUS_LABEL] ?? a.status}
-                  </span>
-                </p>
-                <p className={label}>
-                  {when(a.created_at)} IST
-                  {a.intake && a.intake !== CURRENT_INTAKE ? ` · intake ${a.intake}` : ""}
-                </p>
-              </div>
-              <p className="mt-1 text-sm text-ink/70">
-                {a.reg_no} · {a.department} · {a.year} · <a className="underline underline-offset-2" href={`mailto:${a.email}`}>{a.email}</a>
-                {a.phone && (
-                  <>
-                    {" "}· <a className="underline underline-offset-2" href={`tel:${a.phone.replace(/[^\d+]/g, "")}`}>{a.phone}</a>
-                  </>
-                )}
-                {wa && (
-                  <>
-                    {" "}·{" "}
-                    <a className="underline underline-offset-2" href={wa} target="_blank" rel="noopener noreferrer">
-                      WhatsApp
-                    </a>
-                  </>
-                )}
-              </p>
+            <li key={a.id} id={`a-${a.id}`} className="border-2 border-ink">
+              {/* native <details>: folds with no client code, and keeps its open state when a step is saved */}
+              <details open={expand || undefined} className="group">
+                <summary className="cursor-pointer list-none p-4 transition-colors hover:bg-ink/[0.03] [&::-webkit-details-marker]:hidden">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <p className="flex flex-wrap items-center gap-3 text-lg font-semibold">
+                      {a.name}
+                      <span className={`px-2 py-0.5 font-mono text-[11px] font-normal uppercase tracking-wider ${tone[a.status] ?? "bg-ink/10"}`}>
+                        {STATUS_LABEL[a.status as keyof typeof STATUS_LABEL] ?? a.status}
+                      </span>
+                    </p>
+                    <p className={label}>
+                      {when(a.created_at)} IST
+                      {a.intake && a.intake !== CURRENT_INTAKE ? ` · intake ${a.intake}` : ""}
+                    </p>
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm text-ink/70">
+                      <span>
+                        {a.reg_no} · {a.department} · {a.year}
+                      </span>
+                      {prefs.map((p) => {
+                        const hit = f.team !== "all" && p.team === f.team && (f.pref === "all" || f.pref === p.rank);
+                        return (
+                          <span
+                            key={p.rank}
+                            className={
+                              hit
+                                ? "bg-clay px-2 py-0.5 font-mono text-xs font-medium text-ink"
+                                : "border border-ink/30 px-2 py-0.5 font-mono text-xs text-ink/80"
+                            }
+                          >
+                            {p.label}: {p.team}
+                          </span>
+                        );
+                      })}
+                    </div>
+                    <span className="font-mono text-xs uppercase tracking-wider text-ink/60 group-hover:text-clay-deep">
+                      <span className="group-open:hidden">Read application</span>
+                      <span className="hidden group-open:inline">Fold</span>{" "}
+                      <span aria-hidden className="inline-block transition-transform group-open:rotate-180">
+                        ▾
+                      </span>
+                    </span>
+                  </div>
+                </summary>
 
-              {links.length > 0 && (
-                <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm">
-                  {links.map(([title, href]) => (
-                    <a key={title} href={href} target="_blank" rel="noopener noreferrer" className="font-medium underline underline-offset-2 hover:text-clay-deep">
-                      {title} ↗
-                    </a>
-                  ))}
-                </p>
-              )}
+                <div className="px-4 pb-4">
+                  <p className="text-sm text-ink/70">
+                    <a className="underline underline-offset-2" href={`mailto:${a.email}`}>{a.email}</a>
+                    {a.phone && (
+                      <>
+                        {" "}· <a className="underline underline-offset-2" href={`tel:${a.phone.replace(/[^\d+]/g, "")}`}>{a.phone}</a>
+                      </>
+                    )}
+                    {wa && (
+                      <>
+                        {" "}·{" "}
+                        <a className="underline underline-offset-2" href={wa} target="_blank" rel="noopener noreferrer">
+                          WhatsApp
+                        </a>
+                      </>
+                    )}
+                  </p>
 
-              <div className="mt-3 grid gap-3 text-sm md:grid-cols-[12rem_minmax(0,1fr)]">
-                <p className={label}>Preferences</p>
-                <div className="flex min-w-0 flex-wrap gap-2">
-                  {prefs.length > 0 ? (
-                    prefs.map((p) => {
-                      const hit = f.team !== "all" && p.team === f.team && (f.pref === "all" || f.pref === p.rank);
-                      return (
-                        <span
-                          key={p.rank}
-                          className={
-                            hit
-                              ? "bg-clay px-2 py-0.5 font-mono text-xs font-medium text-ink"
-                              : "border border-ink/30 px-2 py-0.5 font-mono text-xs text-ink/80"
-                          }
-                        >
-                          {p.label}: {p.team}
-                        </span>
-                      );
-                    })
-                  ) : (
-                    <span>—</span>
+                  {links.length > 0 && (
+                    <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm">
+                      {links.map(([title, href]) => (
+                        <a key={title} href={href} target="_blank" rel="noopener noreferrer" className="font-medium underline underline-offset-2 hover:text-clay-deep">
+                          {title} ↗
+                        </a>
+                      ))}
+                    </p>
                   )}
-                </div>
 
-                <PrefSection
-                  heading={`1st preference · ${a.team ?? "Team"}`}
-                  tools={a.tools}
-                  answers={primaryAnswers}
-                />
-                {a.team_2 && (
-                  <PrefSection
-                    heading={`2nd preference · ${a.team_2}`}
-                    tools={a.team_2_tools}
-                    answers={ans2 ? [ans2] : []}
-                  />
-                )}
-                {a.team_3 && (
-                  <PrefSection
-                    heading={`3rd preference · ${a.team_3}`}
-                    tools={a.team_3_tools}
-                    answers={ans3 ? [ans3] : []}
-                  />
-                )}
+                  <div className="mt-3 grid gap-3 text-sm md:grid-cols-[12rem_minmax(0,1fr)]">
+                    <PrefSection
+                      heading={`1st preference · ${a.team ?? "Team"}`}
+                      tools={a.tools}
+                      answers={primaryAnswers}
+                    />
+                    {a.team_2 && (
+                      <PrefSection
+                        heading={`2nd preference · ${a.team_2}`}
+                        tools={a.team_2_tools}
+                        answers={ans2 ? [ans2] : []}
+                      />
+                    )}
+                    {a.team_3 && (
+                      <PrefSection
+                        heading={`3rd preference · ${a.team_3}`}
+                        tools={a.team_3_tools}
+                        answers={ans3 ? [ans3] : []}
+                      />
+                    )}
 
-                {a.other_club !== null && a.other_club !== undefined && (
-                  <div className="contents">
-                    <p className={label}>Other clubs</p>
-                    {a.other_club ? (
-                      <div className="min-w-0 space-y-1.5 border-l-2 border-ink/15 pl-3">
-                        <p className="[overflow-wrap:anywhere]">
-                          <span className="font-medium">{a.other_club_name}</span>
-                          {a.other_club_role ? ` · ${a.other_club_role}` : ""}
-                        </p>
-                        {a.other_club_work && (
-                          <p className="whitespace-pre-wrap text-ink/80 [overflow-wrap:anywhere]">
-                            <span className="font-medium text-ink">Projects / events:</span> {a.other_club_work}
-                          </p>
-                        )}
-                        {a.other_club_learnings && (
-                          <p className="whitespace-pre-wrap text-ink/80 [overflow-wrap:anywhere]">
-                            <span className="font-medium text-ink">Learnings:</span> {a.other_club_learnings}
-                          </p>
+                    {a.other_club !== null && a.other_club !== undefined && (
+                      <div className="contents">
+                        <p className={label}>Other clubs</p>
+                        {a.other_club ? (
+                          <div className="min-w-0 space-y-1.5 border-l-2 border-ink/15 pl-3">
+                            <p className="[overflow-wrap:anywhere]">
+                              <span className="font-medium">{a.other_club_name}</span>
+                              {a.other_club_role ? ` · ${a.other_club_role}` : ""}
+                            </p>
+                            {a.other_club_work && (
+                              <p className="whitespace-pre-wrap text-ink/80 [overflow-wrap:anywhere]">
+                                <span className="font-medium text-ink">Projects / events:</span> {a.other_club_work}
+                              </p>
+                            )}
+                            {a.other_club_learnings && (
+                              <p className="whitespace-pre-wrap text-ink/80 [overflow-wrap:anywhere]">
+                                <span className="font-medium text-ink">Learnings:</span> {a.other_club_learnings}
+                              </p>
+                            )}
+                          </div>
+                        ) : (
+                          <p className="text-ink/60">No</p>
                         )}
                       </div>
-                    ) : (
-                      <p className="text-ink/60">No</p>
+                    )}
+
+                    {(
+                      [
+                        ["Wants to build or learn", a.build],
+                        ["Why they want to join", a.why],
+                        ["Short task", a.task],
+                        // older applications asked for a level and tracks instead
+                        ["Level (old form)", a.level ? `${a.level}${a.tracks?.length ? ` · ${a.tracks.join(", ")}` : ""}` : null],
+                      ] as const
+                    ).map(([k, v]) =>
+                      v ? (
+                        <div key={k} className="contents">
+                          <p className={label}>{k}</p>
+                          <p className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{v}</p>
+                        </div>
+                      ) : null,
                     )}
                   </div>
-                )}
+                </div>
+              </details>
 
-                {(
-                  [
-                    ["Wants to build or learn", a.build],
-                    ["Why they want to join", a.why],
-                    ["Short task", a.task],
-                    // older applications asked for a level and tracks instead
-                    ["Level (old form)", a.level ? `${a.level}${a.tracks?.length ? ` · ${a.tracks.join(", ")}` : ""}` : null],
-                  ] as const
-                ).map(([k, v]) =>
-                  v ? (
-                    <div key={k} className="contents">
-                      <p className={label}>{k}</p>
-                      <p className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{v}</p>
-                    </div>
-                  ) : null,
-                )}
-              </div>
-
+              {/* the step row stays out of the fold, so a quick triage needs no opening */}
               {triage ? (
-                <form action={setStatusAction} className="mt-4 flex flex-wrap items-end gap-3 border-t-2 border-ink/10 pt-4">
+                <form action={setStatusAction} className="mx-4 mb-4 flex flex-wrap items-end gap-3 border-t-2 border-ink/10 pt-4">
                   <input type="hidden" name="table" value="applications" />
                   <input type="hidden" name="id" value={a.id} />
                   <label className="block">
@@ -337,7 +364,7 @@ export default async function Applications({
                   )}
                 </form>
               ) : (
-                <p className="mt-4 text-sm text-ink/60">
+                <p className="mx-4 mb-4 border-t-2 border-ink/10 pt-4 text-sm text-ink/60">
                   Step: <strong>{STATUS_LABEL[a.status as keyof typeof STATUS_LABEL] ?? a.status}</strong>
                   {a.notes ? <> · {a.notes}</> : null}
                 </p>
