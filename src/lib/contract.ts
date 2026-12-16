@@ -121,7 +121,7 @@ export const MediaItem = z.object({
   width: z.number().int().positive().max(20000).nullable(),
   height: z.number().int().positive().max(20000).nullable(),
   /** Seconds, for videos. */
-  duration: z.number().positive().max(30).nullable().default(null),
+  duration: z.number().positive().max(90).nullable().default(null),
   /** A still for a video while it loads. */
   poster: imagekitUrl.nullable().default(null),
 });

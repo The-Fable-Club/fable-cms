@@ -252,7 +252,7 @@ export function EventForm({ action, event, author, role }: Props) {
         label="Pictures and loop (optional)"
         defaultIds={e.media_ids ?? []}
         max={{ image: 2, video: 1 }}
-        hint="Up to 2 pictures and 1 short silent loop (MP4/WebM, at most 20 s). Picture 1 is the backdrop, picture 2 the thumbnail. Full recordings go on YouTube."
+        hint="Up to 2 pictures and 1 short silent loop (MP4/WebM, at most 90 s). Picture 1 is the backdrop, picture 2 the thumbnail. Full recordings go on YouTube."
       />
       <ArtPicker defaultValue={e.art} />
       <HubEditor initial={Array.isArray(e.hub) ? (e.hub as never[]) : []} author={author} error={err.hub} />

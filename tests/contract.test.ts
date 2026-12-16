@@ -152,7 +152,8 @@ describe("Snapshot", () => {
     fails(SnapshotEvent, event({ media: [pic, pic, pic, vid] }));
     fails(SnapshotEvent, event({ media: [{ ...pic, url: "https://evil.example/a.webp" }] }));
     fails(SnapshotEvent, event({ media: [{ ...pic, url: "https://ik.imagekit.io.evil.example/a.webp" }] }));
-    fails(SnapshotEvent, event({ media: [{ ...vid, duration: 45 }] }));
+    expect(SnapshotEvent.safeParse(event({ media: [{ ...vid, duration: 90 }] })).success).toBe(true);
+    fails(SnapshotEvent, event({ media: [{ ...vid, duration: 91 }] }));
     fails(SnapshotEvent, event({ media: [{ ...vid, poster: "javascript:alert(1)" }] }));
   });
   it("rejects duplicate slugs and says where", () => {
