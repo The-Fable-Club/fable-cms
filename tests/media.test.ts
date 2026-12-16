@@ -29,10 +29,11 @@ describe("checkFile", () => {
 });
 
 describe("checkDuration", () => {
-  it("allows loops up to 20 s", () => {
+  it("allows loops up to 90 s", () => {
     expect(checkDuration(12)).toBeNull();
-    expect(checkDuration(20)).toBeNull();
-    expect(checkDuration(20.5)).toMatch(/at most 20 s/);
+    expect(checkDuration(64)).toBeNull();
+    expect(checkDuration(90)).toBeNull();
+    expect(checkDuration(90.5)).toMatch(/at most 90 s/);
     expect(checkDuration(NaN)).toMatch(/Could not read/);
   });
 });

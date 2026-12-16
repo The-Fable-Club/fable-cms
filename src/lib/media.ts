@@ -9,7 +9,7 @@ export const VIDEO_TYPES = ["video/mp4", "video/webm"] as const;
 export const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 /** Short silent background loops only; full recordings go on YouTube. */
 export const MAX_VIDEO_BYTES = 20 * 1024 * 1024;
-export const MAX_VIDEO_SECONDS = 20;
+export const MAX_VIDEO_SECONDS = 90;
 
 export type MediaKind = "image" | "video";
 const mb = (n: number) => `${Math.round(n / 1024 / 1024)} MB`;
