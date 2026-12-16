@@ -337,9 +337,10 @@ export default async function Applications({
                 <form action={setStatusAction} className="mx-4 mb-4 flex flex-wrap items-end gap-3 border-t-2 border-ink/10 pt-4">
                   <input type="hidden" name="table" value="applications" />
                   <input type="hidden" name="id" value={a.id} />
+                  {/* key remounts the select when status changes; otherwise React 19's post-action form.reset() reverts defaultValue to the mount value */}
                   <label className="block">
                     <span className={label}>Step</span>
-                    <select name="status" defaultValue={a.status} className="mt-1 block h-10 border-2 border-ink bg-paper px-2">
+                    <select key={a.status} name="status" defaultValue={a.status} className="mt-1 block h-10 border-2 border-ink bg-paper px-2">
                       {APP_STATUSES.map((s) => (
                         <option key={s} value={s}>
                           {STATUS_LABEL[s]}
