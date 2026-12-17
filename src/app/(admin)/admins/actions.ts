@@ -1,8 +1,8 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { requireOwner } from "@/lib/auth";
-import { canChangeRole, canRemove, parseNewAdmin, type AdminRow } from "@/lib/admins";
+import { requireCan, requireOwner } from "@/lib/auth";
+import { canChangeRole, canRemove, parseNewAdmin, rolesAddableBy, type AdminRow } from "@/lib/admins";
 import { ROLES } from "@/lib/roles";
 import { createClient } from "@/lib/supabase/server";
 
@@ -15,12 +15,14 @@ async function list() {
 }
 
 export async function addAdminAction(_prev: AdminsState, form: FormData): Promise<AdminsState> {
-  const owner = await requireOwner();
+  // owners add at any level; admins up to admin (the database enforces the same, migration 0021)
+  const me = await requireCan("add_people");
   const parsed = parseNewAdmin(String(form.get("username") ?? ""), String(form.get("role") ?? ""));
   if (!parsed.ok) return { ok: false, message: parsed.message };
+  if (!rolesAddableBy(me.role).includes(parsed.role)) return { ok: false, message: "Only an owner can add an owner." };
   const { supabase, admins } = await list();
   if (admins.some((a) => a.github_username === parsed.username)) return { ok: false, message: "They are already in the list." };
-  const { error } = await supabase.from("admins").insert({ github_username: parsed.username, role: parsed.role, added_by: owner.username });
+  const { error } = await supabase.from("admins").insert({ github_username: parsed.username, role: parsed.role, added_by: me.username });
   if (error) return { ok: false, message: `Could not add them: ${error.message}` };
   revalidatePath("/admins");
   return { ok: true, message: `@${parsed.username} can now sign in as ${parsed.role}.` };

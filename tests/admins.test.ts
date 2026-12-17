@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canChangeRole, canRemove, parseNewAdmin, type AdminRow } from "@/lib/admins";
+import { canChangeRole, canRemove, parseNewAdmin, rolesAddableBy, type AdminRow } from "@/lib/admins";
 
 const list: AdminRow[] = [
   { github_username: "haise-727", role: "owner" },
@@ -50,4 +50,13 @@ describe("canChangeRole", () => {
     expect(canChangeRole(one, "b", "a", "admin").ok).toBe(false);
   });
   it("reports a missing person", () => expect(canChangeRole(list, "haise-727", "nobody", "admin").ok).toBe(false));
+});
+
+describe("rolesAddableBy", () => {
+  it("owners give any level, admins up to admin, others none", () => {
+    expect(rolesAddableBy("owner")).toEqual(["member", "creator", "admin", "owner"]);
+    expect(rolesAddableBy("admin")).toEqual(["member", "creator", "admin"]);
+    expect(rolesAddableBy("creator")).toEqual([]);
+    expect(rolesAddableBy("member")).toEqual([]);
+  });
 });
