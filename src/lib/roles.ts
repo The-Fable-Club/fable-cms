@@ -10,7 +10,7 @@ export const RANK: Record<Role, number> = { member: 1, creator: 2, admin: 3, own
 export const ROLE_INFO: Record<Role, { label: string; summary: string }> = {
   member: { label: "Member", summary: "Can read applications and registrations. Cannot change or publish anything." },
   creator: { label: "Creator", summary: "Can also create events and save them as drafts. Cannot edit members, change live events or publish." },
-  admin: { label: "Admin", summary: "Can also manage everything on the site (events, members, sign-ups), take attendance and OD, and publish. Cannot manage people." },
+  admin: { label: "Admin", summary: "Can also manage everything on the site (events, members, sign-ups), take attendance and OD, and publish. Can add people up to Admin; cannot remove anyone or change levels." },
   owner: { label: "Owner", summary: "Everything, including adding, removing and re-leveling people, and rolling back releases." },
 };
 
@@ -34,7 +34,8 @@ export const MIN_ROLE = {
   view_releases: "admin",
   clean_media: "admin", // delete uploaded files nothing uses any more
   rollback: "owner", // retry a rebuild, publish an old release again
-  manage_people: "owner", // who can sign in, and at what level
+  add_people: "admin", // add someone as member, creator or admin (the database refuses owner)
+  manage_people: "owner", // remove people, change levels, add owners
 } as const satisfies Record<string, Role>;
 
 export type Action = keyof typeof MIN_ROLE;
@@ -80,6 +81,6 @@ export const NAV: { href: string; label: string; action: Action }[] = [
   { href: "/attendance", label: "Attendance", action: "read_signups" }, // members can look; changes need take_attendance
   { href: "/releases", label: "Releases", action: "view_releases" },
   { href: "/media", label: "Media", action: "clean_media" },
-  { href: "/admins", label: "People", action: "manage_people" },
+  { href: "/admins", label: "People", action: "add_people" },
 ];
 export const navFor = (role: Role) => NAV.filter((n) => can(role, n.action));

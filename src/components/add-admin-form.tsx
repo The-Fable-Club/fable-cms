@@ -1,10 +1,11 @@
 "use client";
 
 import { useActionState } from "react";
-import { ROLES, ROLE_INFO } from "@/lib/roles";
+import { ROLE_INFO, type Role } from "@/lib/roles";
 import { addAdminAction, type AdminsState } from "@/app/(admin)/admins/actions";
 
-export function AddAdminForm() {
+/** `roles`: the levels this person may give, highest first. */
+export function AddAdminForm({ roles }: { roles: Role[] }) {
   const [state, action, pending] = useActionState(addAdminAction, { message: null, ok: false } as AdminsState);
   return (
     <form action={action} className="flex flex-wrap items-end gap-3 border-2 border-ink p-4">
@@ -15,7 +16,7 @@ export function AddAdminForm() {
       <label className="block">
         <span className="font-mono text-xs uppercase tracking-widest text-ink/60">Role</span>
         <select name="role" defaultValue="member" className="mt-1 block h-11 border-2 border-ink bg-paper px-2">
-          {[...ROLES].reverse().map((r) => (
+          {roles.map((r) => (
             <option key={r} value={r}>
               {ROLE_INFO[r].label}
             </option>

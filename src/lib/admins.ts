@@ -1,6 +1,14 @@
 // Rules for managing who can use the CMS. The database enforces who may change the list
-// (owners only); these checks keep an owner from locking everyone out by accident.
-import { ROLES, type Role } from "@/lib/roles";
+// (owners: anything; admins: add people up to admin, migration 0021); these checks keep an
+// owner from locking everyone out by accident.
+import { RANK, ROLES, type Role } from "@/lib/roles";
+
+/** The levels this person may give when adding someone: owners any, admins up to admin. */
+export function rolesAddableBy(actor: Role): Role[] {
+  if (actor === "owner") return [...ROLES];
+  if (RANK[actor] >= RANK.admin) return ROLES.filter((r) => r !== "owner");
+  return [];
+}
 
 export type AdminRow = { github_username: string; role: Role };
 
