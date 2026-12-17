@@ -391,6 +391,9 @@ export function ApplicationsView({
                       Draft the {REPLIES[reply].label.toLowerCase()}
                     </a>
                   )}
+                  <Link href={`/activity?entity=applications&id=${a.id}`} className="inline-flex h-10 items-center text-sm underline underline-offset-4 hover:text-clay-deep">
+                    History
+                  </Link>
                 </form>
               ) : (
                 <p className="mx-4 mb-4 border-t-2 border-ink/10 pt-4 text-sm text-ink/60">
