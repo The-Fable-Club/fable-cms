@@ -32,6 +32,7 @@ export const MIN_ROLE = {
   moderate_questions: "admin", // show an answer on the site, hide, email the asker, delete
   publish: "admin",
   view_releases: "admin",
+  view_activity: "admin", // the audit trail: who changed what, everywhere (the database allows admins and owners)
   clean_media: "admin", // delete uploaded files nothing uses any more
   rollback: "owner", // retry a rebuild, publish an old release again
   add_people: "admin", // add someone as member, creator or admin (the database refuses owner)
@@ -80,6 +81,7 @@ export const NAV: { href: string; label: string; action: Action }[] = [
   { href: "/questions", label: "Questions", action: "read_questions" },
   { href: "/attendance", label: "Attendance", action: "read_signups" }, // members can look; changes need take_attendance
   { href: "/releases", label: "Releases", action: "view_releases" },
+  { href: "/activity", label: "Activity", action: "view_activity" },
   { href: "/media", label: "Media", action: "clean_media" },
   { href: "/admins", label: "People", action: "add_people" },
 ];

@@ -29,7 +29,7 @@ describe("permissions", () => {
     const table: Record<Role, Action[]> = {
       member: ["read_signups", "read_questions"],
       creator: ["read_signups", "read_questions", "edit_draft_events", "upload_media", "answer_questions"],
-      admin: ["read_signups", "read_questions", "edit_draft_events", "upload_media", "answer_questions", "edit_live_events", "manage_members", "triage_signups", "take_attendance", "moderate_questions", "publish", "view_releases", "clean_media", "add_people"],
+      admin: ["read_signups", "read_questions", "edit_draft_events", "upload_media", "answer_questions", "edit_live_events", "manage_members", "triage_signups", "take_attendance", "moderate_questions", "publish", "view_releases", "view_activity", "clean_media", "add_people"],
       owner: actions,
     };
     for (const r of ROLES) expect(actions.filter((a) => can(r, a)).sort(), r).toEqual([...table[r]].sort());
@@ -104,7 +104,7 @@ describe("navigation", () => {
   it("shows each role only what it can use", () => {
     expect(links("member")).toEqual(["Dashboard", "Applications", "Registrations", "Questions", "Attendance"]);
     expect(links("creator")).toEqual(["Dashboard", "Events", "Applications", "Registrations", "Questions", "Attendance"]);
-    expect(links("admin")).toEqual(["Dashboard", "Events", "Members", "Applications", "Registrations", "Questions", "Attendance", "Releases", "Media", "People"]);
-    expect(links("owner")).toEqual(["Dashboard", "Events", "Members", "Applications", "Registrations", "Questions", "Attendance", "Releases", "Media", "People"]);
+    expect(links("admin")).toEqual(["Dashboard", "Events", "Members", "Applications", "Registrations", "Questions", "Attendance", "Releases", "Activity", "Media", "People"]);
+    expect(links("owner")).toEqual(["Dashboard", "Events", "Members", "Applications", "Registrations", "Questions", "Attendance", "Releases", "Activity", "Media", "People"]);
   });
 });
