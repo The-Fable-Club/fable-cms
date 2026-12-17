@@ -171,12 +171,25 @@ describe.skipIf(!HAS_DB)("access levels, enforced by the database", () => {
 
   describe("people", () => {
     const add = `insert into admins (github_username, role, added_by) values ('zz-newbie', 'member', 'x')`;
-    it("only owners see or change the list", async () => {
-      for (const r of ["member", "creator", "admin"] as const) {
+    it("members and creators can't see or change the list", async () => {
+      for (const r of ["member", "creator"] as const) {
         expect((await as(r, "select 1 from admins")).count, r).toBe(0);
         expect((await as(r, add)).ok, r).toBe(false);
         expect((await as(r, "update admins set role = 'owner' where github_username = $1", [`zz-role-${r}`])).count, r).toBe(0);
       }
+    });
+    it("admins see the list and add people up to admin, as themselves (0021)", async () => {
+      const addAs = (role: string, by: string) => `insert into admins (github_username, role, added_by) values ('zz-newbie', '${role}', '${by}')`;
+      expect((await as("admin", "select 1 from admins")).count).toBeGreaterThanOrEqual(4);
+      for (const level of ["member", "creator", "admin"]) expect((await as("admin", addAs(level, "zz-role-admin"))).ok, level).toBe(true);
+      expect((await as("admin", addAs("owner", "zz-role-admin"))).ok).toBe(false);
+      expect((await as("admin", addAs("member", "haise-727"))).ok).toBe(false); // can't claim someone else added them
+    });
+    it("admins can't change levels or remove anyone", async () => {
+      expect((await as("admin", "update admins set role = 'owner' where github_username = 'zz-role-member'")).count).toBe(0);
+      expect((await as("admin", "delete from admins where github_username = 'zz-role-member'")).count).toBe(0);
+    });
+    it("owners do everything", async () => {
       expect((await as("owner", "select 1 from admins")).count).toBeGreaterThanOrEqual(4);
       expect((await as("owner", add)).ok).toBe(true);
     });
