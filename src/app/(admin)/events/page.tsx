@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { requireCan } from "@/lib/auth";
+import { isLocalTasksDev } from "@/lib/local-dev";
 import { createClient } from "@/lib/supabase/server";
+import { listEventsFullLocal } from "@/lib/tasks-db";
 import { dateLabel, deriveStatus } from "@/lib/event-logic";
 import { eventCandidate, type EventRow } from "@/lib/snapshot";
 import { SnapshotEvent } from "@/lib/contract";
@@ -12,9 +14,16 @@ const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" 
 export default async function EventsPage({ searchParams }: { searchParams: Promise<{ saved?: string; deleted?: string }> }) {
   await requireCan("edit_draft_events");
   const { saved, deleted } = await searchParams;
-  const supabase = await createClient();
-  const { data, error } = await supabase.from("events").select("*").order("start_date", { ascending: true, nullsFirst: false });
-  const rows = (data ?? []) as EventRow[];
+  let rows: EventRow[] = [];
+  let error: { message: string } | null = null;
+  if (isLocalTasksDev()) {
+    rows = await listEventsFullLocal();
+  } else {
+    const supabase = await createClient();
+    const res = await supabase.from("events").select("*").order("start_date", { ascending: true, nullsFirst: false });
+    rows = (res.data ?? []) as EventRow[];
+    error = res.error;
+  }
   const t = today();
 
   return (

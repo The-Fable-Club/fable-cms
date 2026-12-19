@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { requireCan } from "@/lib/auth";
+import { isLocalTasksDev } from "@/lib/local-dev";
 import { createClient } from "@/lib/supabase/server";
+import { listAuditLocal } from "@/lib/tasks-db";
 
 export const metadata = { title: "Activity" };
 
@@ -38,37 +40,58 @@ const when = (iso: string) => new Date(iso).toLocaleString("en-GB", { timeZone: 
 export default async function Activity({ searchParams }: { searchParams: Promise<{ entity?: string; id?: string; actor?: string }> }) {
   await requireCan("view_activity");
   const sp = await searchParams;
-  const supabase = await createClient();
-
-  let q = supabase.from("audit_log").select("id, at, actor, entity, entity_id, action, detail").order("id", { ascending: false }).limit(300);
-  if (sp.entity) q = q.eq("entity", sp.entity);
-  if (sp.id) q = q.eq("entity_id", sp.id);
-  if (sp.actor) q = q.eq("actor", sp.actor);
-  const { data, error } = await q;
-  const rows = (data ?? []) as Entry[];
-
-  // the choices for the filters
-  const { data: seen } = await supabase.from("audit_log").select("actor, entity").order("id", { ascending: false }).limit(5000);
-  const actors = [...new Set((seen ?? []).map((r) => r.actor as string))].sort();
-  const entities = [...new Set((seen ?? []).map((r) => r.entity as string))].sort();
-
-  // names for the records, so an entry reads "application: Asha (25BCE0001)" rather than "#198"
-  const ids = (entity: string) => [...new Set(rows.filter((r) => r.entity === entity && r.entity_id).map((r) => Number(r.entity_id)))].filter(Number.isFinite);
+  let rows: Entry[] = [];
+  let seen: { actor: string; entity: string }[] = [];
+  let error: { message: string } | null = null;
   const names = new Map<string, string>();
-  const lookups: [string, string, (r: Record<string, unknown>) => string][] = [
-    ["applications", "id, name, reg_no", (r) => `${r.name} (${r.reg_no})`],
-    ["registrations", "id, name, reg_no", (r) => `${r.name}${r.reg_no ? ` (${r.reg_no})` : ""}`],
-    ["events", "id, title", (r) => String(r.title)],
-    ["members", "id, name", (r) => String(r.name)],
-  ];
-  await Promise.all(
-    lookups.map(async ([table, cols, label]) => {
-      const list = ids(table);
-      if (!list.length) return;
-      const { data: found } = await supabase.from(table).select(cols).in("id", list);
-      for (const r of (found ?? []) as unknown as Record<string, unknown>[]) names.set(`${table}:${r.id}`, label(r));
-    }),
-  );
+
+  if (isLocalTasksDev()) {
+    const local = await listAuditLocal({ entity: sp.entity, id: sp.id, actor: sp.actor });
+    rows = local.rows.map((r) => ({
+      id: Number(r.id),
+      at: r.at instanceof Date ? r.at.toISOString() : String(r.at),
+      actor: String(r.actor),
+      entity: String(r.entity),
+      entity_id: r.entity_id === null || r.entity_id === undefined ? null : String(r.entity_id),
+      action: String(r.action),
+      detail: (r.detail as Record<string, unknown> | null) ?? null,
+    }));
+    seen = local.seen as { actor: string; entity: string }[];
+  } else {
+    const supabase = await createClient();
+
+    let q = supabase.from("audit_log").select("id, at, actor, entity, entity_id, action, detail").order("id", { ascending: false }).limit(300);
+    if (sp.entity) q = q.eq("entity", sp.entity);
+    if (sp.id) q = q.eq("entity_id", sp.id);
+    if (sp.actor) q = q.eq("actor", sp.actor);
+    const res = await q;
+    rows = (res.data ?? []) as Entry[];
+    error = res.error;
+
+    // the choices for the filters
+    const seenRes = await supabase.from("audit_log").select("actor, entity").order("id", { ascending: false }).limit(5000);
+    seen = (seenRes.data ?? []) as { actor: string; entity: string }[];
+
+    // names for the records, so an entry reads "application: Asha (25BCE0001)" rather than "#198"
+    const ids = (entity: string) => [...new Set(rows.filter((r) => r.entity === entity && r.entity_id).map((r) => Number(r.entity_id)))].filter(Number.isFinite);
+    const lookups: [string, string, (r: Record<string, unknown>) => string][] = [
+      ["applications", "id, name, reg_no", (r) => `${r.name} (${r.reg_no})`],
+      ["registrations", "id, name, reg_no", (r) => `${r.name}${r.reg_no ? ` (${r.reg_no})` : ""}`],
+      ["events", "id, title", (r) => String(r.title)],
+      ["members", "id, name", (r) => String(r.name)],
+      ["tasks", "id, title", (r) => String(r.title)],
+    ];
+    await Promise.all(
+      lookups.map(async ([table, cols, label]) => {
+        const list = ids(table);
+        if (!list.length) return;
+        const { data: found } = await supabase.from(table).select(cols).in("id", list);
+        for (const r of (found ?? []) as unknown as Record<string, unknown>[]) names.set(`${table}:${r.id}`, label(r));
+      }),
+    );
+  }
+  const actors = [...new Set(seen.map((r) => r.actor))].sort();
+  const entities = [...new Set(seen.map((r) => r.entity))].sort();
   const nameOf = (e: Entry) => {
     if (!e.entity_id) return "";
     const known = names.get(`${e.entity}:${e.entity_id}`);

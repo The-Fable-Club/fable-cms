@@ -11,8 +11,8 @@ export function DeleteEventPanel({ action, slug }: { action: (prev: FormState, f
     <form action={run} className="space-y-3 border-2 border-clay-deep p-4">
       <h2 className="text-lg font-semibold">Delete this event</h2>
       <p className="text-sm text-ink/70">
-        This removes it from the CMS for good; it leaves the site at the next publish. Events people have registered for can&rsquo;t be deleted: hide
-        them instead. To confirm, type the web address <code className="bg-ink/10 px-1 font-mono">{slug}</code>.
+        This removes it from the CMS for good; it leaves the site at the next publish. Events with registrations, attendance, or linked tasks can&rsquo;t
+        be deleted: hide them instead. To confirm, type the web address <code className="bg-ink/10 px-1 font-mono">{slug}</code>.
       </p>
       <div className="flex flex-wrap items-end gap-3">
         <label className="block min-w-60 flex-1">
