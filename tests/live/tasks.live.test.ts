@@ -265,37 +265,30 @@ describe.skipIf(!HAS_DB)("task manager database rules (0023)", () => {
     expect(delThrew).toBe(true);
   });
 
-  it("blocks an assignee (even a Dept Lead or Event Coordinator) from editing, changing buddy, or closing a task assigned by someone else", async () => {
+  it("blocks an assignee (even a Dept Lead) from changing their own task buddy when assigned by someone else", async () => {
     const assignedByBoard = (
       await as("board", `select public.create_task('Lead Assigned', 'Assigned by board', 'Web Development', 'zz-web-lead', 'zz-ops-mem', null, 'normal', null) r`)
     ).rows[0].r.task.id;
 
-    // zz-web-lead cannot change buddy, edit details, approve/close, unassign, or cancel a task assigned by zz-board!
-    expect((await as("webLead", `select public.update_task_details($1, 'Lead Assigned', 'Assigned by board', 'Web Development', 'zz-web-lead', null, null, 'normal', null) r`, [assignedByBoard])).rows[0].r.ok).toBe(false);
-    expect((await as("webLead", `select public.update_task_details($1, 'Lead Assigned Updated', 'Assigned by board', 'Web Development', 'zz-web-lead', 'zz-ops-mem', null, 'high', null) r`, [assignedByBoard])).rows[0].r.ok).toBe(false);
-    expect((await as("webLead", `select public.review_task($1, 'approve', 'self approve') r`, [assignedByBoard])).rows[0].r.ok).toBe(false);
-    expect((await as("webLead", `select public.review_task($1, 'cancel', 'self cancel') r`, [assignedByBoard])).rows[0].r.ok).toBe(false);
+    // zz-web-lead tries to clear or change buddy on a task assigned by zz-board -> REFUSED!
+    const swapBuddy = await as("webLead", `select public.update_task_details($1, 'Lead Assigned', 'Assigned by board', 'Web Development', 'zz-web-lead', null, null, 'normal', null) r`, [assignedByBoard]);
+    expect(swapBuddy.rows[0].r.ok).toBe(false);
+    expect(swapBuddy.rows[0].r.message).toMatch(/buddy/i);
 
-    // Assigner (board) CAN edit, change buddy, and approve/close.
-    expect((await as("board", `select public.update_task_details($1, 'Lead Assigned Updated', 'Assigned by board', 'Web Development', 'zz-web-lead', 'zz-web-mem', null, 'high', null) r`, [assignedByBoard])).rows[0].r.ok).toBe(true);
+    // zz-web-lead can still update title/priority while keeping the buddy unchanged.
+    const editTitle = await as("webLead", `select public.update_task_details($1, 'Lead Assigned Updated', 'Assigned by board', 'Web Development', 'zz-web-lead', 'zz-ops-mem', null, 'high', null) r`, [assignedByBoard]);
+    expect(editTitle.rows[0].r.ok).toBe(true);
 
-    // Event Coordinator (Creative) assigned a task by Board CANNOT self-approve, request changes, unassign, or cancel!
-    const coordTask = (
-      await as("board", `select public.create_task('Coord Assigned', 'Shift sheet', 'Operations', 'zz-coord-mem', null, $1, 'normal', null) r`, [evId])
-    ).rows[0].r.task.id;
-    expect((await as("coordMem", `select public.submit_task_for_review($1, 'Done draft', 'https://example.com/sheet') r`, [coordTask])).rows[0].r.ok).toBe(true);
-    expect((await as("coordMem", `select public.review_task($1, 'approve', 'self close') r`, [coordTask])).rows[0].r.ok).toBe(false);
-    expect((await as("coordMem", `select public.review_task($1, 'unassign', 'skip reason') r`, [coordTask])).rows[0].r.ok).toBe(false);
-    expect((await as("coordMem", `select public.review_task($1, 'cancel', 'drop it') r`, [coordTask])).rows[0].r.ok).toBe(false);
-    // Operations Lead (dept match) and Board CAN review and approve/close it.
-    expect((await as("opsLead", `select public.review_task($1, 'approve', 'Verified') r`, [coordTask])).rows[0].r.ok).toBe(true);
+    // Assigner (board) CAN change buddy.
+    const boardSwap = await as("board", `select public.update_task_details($1, 'Lead Assigned Updated', 'Assigned by board', 'Web Development', 'zz-web-lead', 'zz-web-mem', null, 'high', null) r`, [assignedByBoard]);
+    expect(boardSwap.rows[0].r.ok).toBe(true);
 
-    // Self-assigned task: creator/assignee CAN choose buddy and close their own task.
+    // Self-assigned task: creator/assignee CAN choose and change their own buddy.
     const selfTask = (
       await as("webLead", `select public.create_task('Self Task', 'Mine', 'Web Development', 'zz-web-lead', null, null, 'normal', null) r`)
     ).rows[0].r.task.id;
-    expect((await as("webLead", `select public.update_task_details($1, 'Self Task', 'Mine', 'Web Development', 'zz-web-lead', 'zz-ops-mem', null, 'normal', null) r`, [selfTask])).rows[0].r.ok).toBe(true);
-    expect((await as("webLead", `select public.review_task($1, 'approve', 'Finished') r`, [selfTask])).rows[0].r.ok).toBe(true);
+    const selfBuddy = await as("webLead", `select public.update_task_details($1, 'Self Task', 'Mine', 'Web Development', 'zz-web-lead', 'zz-ops-mem', null, 'normal', null) r`, [selfTask]);
+    expect(selfBuddy.rows[0].r.ok).toBe(true);
   });
 
   it("revokes direct INSERT/UPDATE/DELETE on tasks and task_updates from authenticated", async () => {

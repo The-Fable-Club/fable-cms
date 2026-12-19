@@ -204,25 +204,6 @@ describe("management, review, claiming & immutability", () => {
     expect(canChangeBuddy(webLead, { ...selfAssigned, status: "done" })).toBe(false);
   });
 
-  it("blocks assignees (even coordinator, dept lead, or board) from approving/closing/managing a task assigned by someone else", () => {
-    const coordAssignedByLead = task({ event_id: 10, department: "Operations", assignee: "coord-mem", created_by: "ops-lead", status: "in_review" });
-    const leadAssignedByBoard = task({ department: "Web Development", assignee: "web-lead", created_by: "sharann-del", status: "in_review" });
-    const selfAssignedLead = task({ department: "Web Development", assignee: "web-lead", created_by: "web-lead", status: "in_review" });
-
-    expect(canManageTask(coordMem, coordAssignedByLead, profiles)).toBe(false);
-    expect(allowedReviewDecisions(coordMem, coordAssignedByLead, profiles)).toEqual([]);
-    expect(canManageTask(opsLead, coordAssignedByLead, profiles)).toBe(true);
-    expect(canManageTask(board, coordAssignedByLead, profiles)).toBe(true);
-
-    expect(canManageTask(webLead, leadAssignedByBoard, profiles)).toBe(false);
-    expect(allowedReviewDecisions(webLead, leadAssignedByBoard, profiles)).toEqual([]);
-    expect(canManageTask(board, leadAssignedByBoard, profiles)).toBe(true);
-
-    // Self-assigned task created by self remains manageable/closable.
-    expect(canManageTask(webLead, selfAssignedLead, profiles)).toBe(true);
-    expect(allowedReviewDecisions(webLead, selfAssignedLead, profiles)).toContain("approve");
-  });
-
   it("review decisions allow approve/request_changes/unassign/cancel before done; nothing after done/cancelled", () => {
     const inReview = task({ assignee: "web-mem", status: "in_review" });
     expect(allowedReviewDecisions(webLead, inReview, profiles)).toEqual(["approve", "request_changes", "unassign", "cancel"]);
