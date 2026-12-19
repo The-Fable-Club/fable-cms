@@ -4,6 +4,7 @@ import {
   assignableProfilesFor,
   canAddTaskNote,
   canAssignOnTask,
+  canChangeBuddy,
   canClaimTask,
   canCreateAnyTask,
   canCreateTask,
@@ -192,6 +193,15 @@ describe("management, review, claiming & immutability", () => {
     expect(canManageTask(opsMem, mine, profiles)).toBe(false);
     expect(canAddTaskNote(opsMem, mine, profiles)).toBe(true);
     expect(allowedReviewDecisions(opsMem, mine, profiles)).toEqual([]);
+  });
+
+  it("blocks changing task buddy when assigned by someone else, allows it on self-assigned tasks", () => {
+    const assignedByBoard = task({ assignee: "web-lead", created_by: "sharann-del", buddy: "ops-mem", status: "in_progress" });
+    const selfAssigned = task({ assignee: "web-lead", created_by: "web-lead", buddy: null, status: "in_progress" });
+    expect(canChangeBuddy(webLead, assignedByBoard)).toBe(false);
+    expect(canChangeBuddy(board, assignedByBoard)).toBe(true);
+    expect(canChangeBuddy(webLead, selfAssigned)).toBe(true);
+    expect(canChangeBuddy(webLead, { ...selfAssigned, status: "done" })).toBe(false);
   });
 
   it("review decisions allow approve/request_changes/unassign/cancel before done; nothing after done/cancelled", () => {

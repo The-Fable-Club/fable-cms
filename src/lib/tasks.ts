@@ -283,6 +283,21 @@ export function canAssignOnTask(
   return { ok: false, message: "Dept leads can only assign tasks directly to themselves or members of their own department." };
 }
 
+/** Whether `actor` can set or change the task buddy on an existing task.
+ * Anyone assigned a task by someone else (including a Dept Lead or Board member) cannot pick or
+ * change their own buddy; the creator/assigner controls it. Self-assigned tasks are fine. */
+export function canChangeBuddy(
+  actor: TaskActor,
+  task: Pick<TaskRow, "assignee" | "created_by" | "status">,
+): boolean {
+  if (isTaskImmutable(task.status)) return false;
+  const me = actor.username.toLowerCase();
+  if (task.assignee?.toLowerCase() === me && task.created_by.toLowerCase() !== me) {
+    return false;
+  }
+  return true;
+}
+
 /** Whether `actor` can claim this open task (first-come, first-serve). */
 export function canClaimTask(actor: TaskActor, task: TaskRow): boolean {
   if (task.status !== "open" || task.assignee !== null) return false;

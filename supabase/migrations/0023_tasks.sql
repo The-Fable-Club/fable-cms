@@ -474,6 +474,11 @@ begin
     return jsonb_build_object('ok', false, 'message', 'Selected task buddy is not in the CMS roster.');
   end if;
 
+  -- Anyone assigned a task by someone else cannot pick or change their own task buddy.
+  if v_task.assignee = v_me and v_task.created_by <> v_me and v_buddy is distinct from v_task.buddy then
+    return jsonb_build_object('ok', false, 'message', 'You cannot choose or change the task buddy on a task assigned to you by someone else.');
+  end if;
+
   if v_assignee is not null and v_assignee is distinct from v_task.assignee then
     if v_role <> 'board' and not (v_task.event_id is not null and public.is_event_coordinator(v_task.event_id)) then
       if v_assignee <> v_me then

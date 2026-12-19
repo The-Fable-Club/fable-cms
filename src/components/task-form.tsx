@@ -9,6 +9,7 @@ import {
   TASK_PRIORITIES,
   TASK_PRIORITY_LABEL,
   assignableProfilesFor,
+  canChangeBuddy,
   type TaskActor,
   type TaskEventSummary,
   type TaskProfile,
@@ -73,6 +74,17 @@ export function TaskForm({
   const defaultDept = initial?.department ?? "";
   const defaultAssignee = initial?.assignee ?? "";
   const defaultBuddy = initial?.buddy ?? "";
+  const buddyLocked = Boolean(
+    initial &&
+      initial.assignee !== undefined &&
+      initial.created_by !== undefined &&
+      initial.status !== undefined &&
+      !canChangeBuddy(actor, {
+        assignee: initial.assignee,
+        created_by: initial.created_by,
+        status: initial.status,
+      }),
+  );
 
   return (
     <form action={run} className="space-y-5">
@@ -173,11 +185,14 @@ export function TaskForm({
             label="Task buddy (optional follow-up)"
             profiles={profiles}
             defaultValue={defaultBuddy}
+            disabled={buddyLocked}
             emptyLabel="No task buddy"
             placeholder="Search any department…"
           />
           <p className="mt-1 text-xs text-ink/60">
-            Can be from any department; sees the task and posts short follow-up notes.
+            {buddyLocked
+              ? "Locked: this task was assigned to you by someone else, so only they (or another lead/board member) can change the task buddy."
+              : "Can be from any department; sees the task and posts short follow-up notes."}
           </p>
           {err.buddy && <p className="mt-1 text-xs text-clay-deep">{err.buddy}</p>}
         </div>

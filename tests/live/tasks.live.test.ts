@@ -265,6 +265,32 @@ describe.skipIf(!HAS_DB)("task manager database rules (0023)", () => {
     expect(delThrew).toBe(true);
   });
 
+  it("blocks an assignee (even a Dept Lead) from changing their own task buddy when assigned by someone else", async () => {
+    const assignedByBoard = (
+      await as("board", `select public.create_task('Lead Assigned', 'Assigned by board', 'Web Development', 'zz-web-lead', 'zz-ops-mem', null, 'normal', null) r`)
+    ).rows[0].r.task.id;
+
+    // zz-web-lead tries to clear or change buddy on a task assigned by zz-board -> REFUSED!
+    const swapBuddy = await as("webLead", `select public.update_task_details($1, 'Lead Assigned', 'Assigned by board', 'Web Development', 'zz-web-lead', null, null, 'normal', null) r`, [assignedByBoard]);
+    expect(swapBuddy.rows[0].r.ok).toBe(false);
+    expect(swapBuddy.rows[0].r.message).toMatch(/buddy/i);
+
+    // zz-web-lead can still update title/priority while keeping the buddy unchanged.
+    const editTitle = await as("webLead", `select public.update_task_details($1, 'Lead Assigned Updated', 'Assigned by board', 'Web Development', 'zz-web-lead', 'zz-ops-mem', null, 'high', null) r`, [assignedByBoard]);
+    expect(editTitle.rows[0].r.ok).toBe(true);
+
+    // Assigner (board) CAN change buddy.
+    const boardSwap = await as("board", `select public.update_task_details($1, 'Lead Assigned Updated', 'Assigned by board', 'Web Development', 'zz-web-lead', 'zz-web-mem', null, 'high', null) r`, [assignedByBoard]);
+    expect(boardSwap.rows[0].r.ok).toBe(true);
+
+    // Self-assigned task: creator/assignee CAN choose and change their own buddy.
+    const selfTask = (
+      await as("webLead", `select public.create_task('Self Task', 'Mine', 'Web Development', 'zz-web-lead', null, null, 'normal', null) r`)
+    ).rows[0].r.task.id;
+    const selfBuddy = await as("webLead", `select public.update_task_details($1, 'Self Task', 'Mine', 'Web Development', 'zz-web-lead', 'zz-ops-mem', null, 'normal', null) r`, [selfTask]);
+    expect(selfBuddy.rows[0].r.ok).toBe(true);
+  });
+
   it("revokes direct INSERT/UPDATE/DELETE on tasks and task_updates from authenticated", async () => {
     expect((await as("board", `insert into public.tasks (title, created_by) values ('Direct', 'zz-board')`)).ok).toBe(false);
     expect((await as("board", `update public.tasks set status = 'open'`)).ok).toBe(false);
