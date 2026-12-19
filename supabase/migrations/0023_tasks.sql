@@ -291,6 +291,12 @@ create or replace function public.can_manage_task_row(p_task public.tasks) retur
 language sql stable security definer set search_path = public, auth as $$
   select public.role_rank() >= 1
     and p_task.status in ('open', 'in_progress', 'in_review')
+    -- Nobody can review, close, un-assign, cancel, or edit a task assigned to them by someone else
+    -- (prevents coordinators, dept leads, or board members from self-approving their own assigned work).
+    and (
+      p_task.assignee is distinct from public.current_github_username()
+      or p_task.created_by = public.current_github_username()
+    )
     and (
       public.my_task_role() = 'board'
       or (p_task.event_id is not null and public.is_event_coordinator(p_task.event_id))

@@ -249,11 +249,16 @@ export function canManageTask(
   profiles: ReadonlyMap<string, TaskProfile>,
 ): boolean {
   if (isTaskImmutable(task.status)) return false;
+  const me = actor.username.toLowerCase();
+  // Nobody can review, close, un-assign, cancel, or edit a task assigned to them by someone else
+  // (prevents event coordinators, dept leads, or board members from self-approving their own assigned work).
+  if (task.assignee?.toLowerCase() === me && task.created_by.toLowerCase() !== me) {
+    return false;
+  }
   if (actor.taskRole === "board") return true;
   if (isCoordinatorFor(actor, task.event_id)) return true;
 
   if (actor.taskRole === "lead") {
-    const me = actor.username.toLowerCase();
     if (task.created_by.toLowerCase() === me) return true;
     if (actor.department && task.department === actor.department) return true;
     if (actor.department && task.assignee) {
