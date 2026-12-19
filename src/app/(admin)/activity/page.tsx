@@ -20,6 +20,10 @@ const NOUN: Record<string, string> = {
   attendance_roster: "attendance roster",
   attendance_marks: "attendance mark",
   attendance_checkpoints: "attendance checkpoint",
+  task_profiles: "task roster profile",
+  event_coordinators: "event coordinator",
+  tasks: "task",
+  task_updates: "task update",
 };
 const VERB: Record<string, string> = { insert: "added", update: "changed", delete: "deleted" };
 
