@@ -22,6 +22,7 @@ export function roleFromRank(rank: number | null | undefined): Role | null {
 export const MIN_ROLE = {
   read_signups: "member", // applications and registrations: view and download
   read_questions: "member", // questions asked under events
+  read_tasks: "member", // open the Tasks tab (fine-grained club roles live in task_profiles)
   answer_questions: "creator", // write or edit an answer (not shown until an admin says so)
   edit_draft_events: "creator", // create events, edit events that are still drafts
   upload_media: "creator",
@@ -30,6 +31,8 @@ export const MIN_ROLE = {
   triage_signups: "admin", // change status and notes on applications and registrations
   take_attendance: "admin", // import the roster, add walk-ins, manage checkpoints, mark people present, set OD slots and overrides
   moderate_questions: "admin", // show an answer on the site, hide, email the asker, delete
+  manage_task_team: "admin", // set club task roles (board/lead/member) and department inside /tasks/team
+  manage_event_coordinators: "admin", // assign 1-2 event coordinators on an event
   publish: "admin",
   view_releases: "admin",
   view_activity: "admin", // the audit trail: who changed what, everywhere (the database allows admins and owners)
@@ -58,14 +61,21 @@ export function canSaveEvent(role: Role, opts: { existingDraft: boolean | null; 
  * been taken: those records hang off the event, so hide it instead. */
 export function canDeleteEvent(
   role: Role,
-  e: { draft: boolean; slug: string; registrations: number; attendance: number },
+  e: { draft: boolean; slug: string; registrations: number; attendance: number; tasks?: number },
   typed: string,
 ): { ok: true } | { ok: false; message: string } {
   if (!can(role, "edit_draft_events")) return { ok: false, message: "You don't have permission to delete events." };
   if (!e.draft && !can(role, "edit_live_events")) return { ok: false, message: "Only admins can delete an event that is live. Ask an admin." };
   if (typed.trim() !== e.slug) return { ok: false, message: `Not deleted: type the web address (${e.slug}) to confirm.` };
-  if (e.registrations > 0 || e.attendance > 0) {
-    const what = [e.registrations ? `${e.registrations} registration${e.registrations === 1 ? "" : "s"}` : "", e.attendance ? "attendance records" : ""].filter(Boolean).join(" and ");
+  const taskCount = e.tasks ?? 0;
+  if (e.registrations > 0 || e.attendance > 0 || taskCount > 0) {
+    const what = [
+      e.registrations ? `${e.registrations} registration${e.registrations === 1 ? "" : "s"}` : "",
+      e.attendance ? "attendance records" : "",
+      taskCount ? `${taskCount} task${taskCount === 1 ? "" : "s"}` : "",
+    ]
+      .filter(Boolean)
+      .join(" and ");
     return { ok: false, message: `Not deleted: this event has ${what}. Hide it instead (tick "Hide this event from the site" and save), so nothing is lost.` };
   }
   return { ok: true };
@@ -74,6 +84,7 @@ export function canDeleteEvent(
 /** The pages in the navigation for a role. */
 export const NAV: { href: string; label: string; action: Action }[] = [
   { href: "/", label: "Dashboard", action: "read_signups" },
+  { href: "/tasks", label: "Tasks", action: "read_tasks" },
   { href: "/events", label: "Events", action: "edit_draft_events" },
   { href: "/members", label: "Members", action: "manage_members" },
   { href: "/applications", label: "Applications", action: "read_signups" },

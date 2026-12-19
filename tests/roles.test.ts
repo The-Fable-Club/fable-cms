@@ -27,12 +27,20 @@ describe("permissions", () => {
   });
   it("matches the agreed matrix exactly", () => {
     const table: Record<Role, Action[]> = {
-      member: ["read_signups", "read_questions"],
-      creator: ["read_signups", "read_questions", "edit_draft_events", "upload_media", "answer_questions"],
-      admin: ["read_signups", "read_questions", "edit_draft_events", "upload_media", "answer_questions", "edit_live_events", "manage_members", "triage_signups", "take_attendance", "moderate_questions", "publish", "view_releases", "view_activity", "clean_media", "add_people"],
+      member: ["read_signups", "read_questions", "read_tasks"],
+      creator: ["read_signups", "read_questions", "read_tasks", "edit_draft_events", "upload_media", "answer_questions"],
+      admin: ["read_signups", "read_questions", "read_tasks", "edit_draft_events", "upload_media", "answer_questions", "edit_live_events", "manage_members", "triage_signups", "take_attendance", "moderate_questions", "manage_task_team", "manage_event_coordinators", "publish", "view_releases", "view_activity", "clean_media", "add_people"],
       owner: actions,
     };
     for (const r of ROLES) expect(actions.filter((a) => can(r, a)).sort(), r).toEqual([...table[r]].sort());
+  });
+  it("only CMS admins and owners manage task roster and event coordinators", () => {
+    for (const act of ["manage_task_team", "manage_event_coordinators"] as const) {
+      expect(can("member", act)).toBe(false);
+      expect(can("creator", act)).toBe(false);
+      expect(can("admin", act)).toBe(true);
+      expect(can("owner", act)).toBe(true);
+    }
   });
   it("only admins take attendance and OD (an official university request)", () => {
     expect(can("member", "take_attendance")).toBe(false);
@@ -88,11 +96,14 @@ describe("deleting an event", () => {
     expect(canDeleteEvent("creator", { ...e, draft: false }, "my-talk").ok).toBe(false);
     expect(canDeleteEvent("admin", { ...e, draft: false }, "my-talk").ok).toBe(true);
   });
-  it("refuses while people have registered or been marked present", () => {
+  it("refuses while people have registered, been marked present, or tasks exist", () => {
     const r = canDeleteEvent("owner", { ...e, registrations: 3 }, "my-talk");
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.message).toMatch(/3 registrations/);
     expect(canDeleteEvent("owner", { ...e, attendance: 1 }, "my-talk").ok).toBe(false);
+    const rt = canDeleteEvent("owner", { ...e, tasks: 2 }, "my-talk");
+    expect(rt.ok).toBe(false);
+    if (!rt.ok) expect(rt.message).toMatch(/2 tasks/);
   });
   it("members may not delete", () => {
     expect(canDeleteEvent("member", e, "my-talk").ok).toBe(false);
@@ -102,9 +113,9 @@ describe("deleting an event", () => {
 describe("navigation", () => {
   const links = (r: Role) => navFor(r).map((n) => n.label);
   it("shows each role only what it can use", () => {
-    expect(links("member")).toEqual(["Dashboard", "Applications", "Registrations", "Questions", "Attendance"]);
-    expect(links("creator")).toEqual(["Dashboard", "Events", "Applications", "Registrations", "Questions", "Attendance"]);
-    expect(links("admin")).toEqual(["Dashboard", "Events", "Members", "Applications", "Registrations", "Questions", "Attendance", "Releases", "Activity", "Media", "People"]);
-    expect(links("owner")).toEqual(["Dashboard", "Events", "Members", "Applications", "Registrations", "Questions", "Attendance", "Releases", "Activity", "Media", "People"]);
+    expect(links("member")).toEqual(["Dashboard", "Tasks", "Applications", "Registrations", "Questions", "Attendance"]);
+    expect(links("creator")).toEqual(["Dashboard", "Tasks", "Events", "Applications", "Registrations", "Questions", "Attendance"]);
+    expect(links("admin")).toEqual(["Dashboard", "Tasks", "Events", "Members", "Applications", "Registrations", "Questions", "Attendance", "Releases", "Activity", "Media", "People"]);
+    expect(links("owner")).toEqual(["Dashboard", "Tasks", "Events", "Members", "Applications", "Registrations", "Questions", "Attendance", "Releases", "Activity", "Media", "People"]);
   });
 });
