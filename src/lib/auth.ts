@@ -1,5 +1,7 @@
 import "server-only";
 import { redirect } from "next/navigation";
+import { isLocalTasksDev } from "@/lib/local-dev";
+import { getLocalDevAdmin } from "@/lib/local-tasks-pg";
 import { can, roleFromRank, type Action, type Role } from "@/lib/roles";
 import { createClient } from "@/lib/supabase/server";
 
@@ -19,6 +21,12 @@ export type Admin = {
  * request that skips this app gets the same answer. The username here is only for display.
  */
 export async function getAdmin(): Promise<Admin | null> {
+  // Strictly dev-only local Docker Postgres harness (dead-code eliminated in production builds).
+  if (isLocalTasksDev()) {
+    const local = await getLocalDevAdmin();
+    return local ? { username: local.username, role: local.role, avatar: local.avatar } : null;
+  }
+
   const supabase = await createClient();
   // getUser() asks the Auth server to validate the session, unlike a cookie read.
   const {

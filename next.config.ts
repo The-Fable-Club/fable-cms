@@ -33,6 +33,7 @@ const csp = [
 // prerender/caching features that suit the public site.
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  serverExternalPackages: ["pg"],
   async headers() {
     return [
       {
