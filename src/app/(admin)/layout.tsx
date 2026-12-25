@@ -1,20 +1,18 @@
 import Link from "next/link";
 import { LocalPersonaBar } from "@/components/local-persona-bar";
 import { requireAdmin } from "@/lib/auth";
-import { isLocalTasksDev } from "@/lib/local-dev";
-import { listLocalPersonas } from "@/lib/local-tasks-pg";
+import { fetchLocalPersonas, isLocalSupabaseProxy } from "@/lib/local-dev-proxy";
 import { ROLE_INFO, navFor } from "@/lib/roles";
 
 // Everything inside (admin) requires a signed-in admin, checked here on the
 // server for every request (the proxy only does a first, cheap redirect).
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
   const admin = await requireAdmin();
-  const localDev = isLocalTasksDev();
-  const personas = localDev ? await listLocalPersonas() : [];
+  const localPersonas = isLocalSupabaseProxy() ? await fetchLocalPersonas() : [];
 
   return (
     <div className="min-h-dvh">
-      {localDev && <LocalPersonaBar current={admin.username} personas={personas} />}
+      <LocalPersonaBar current={admin.username} personas={localPersonas} />
       <header className="flex items-center justify-between gap-4 border-b-2 border-ink px-6 py-3">
         <div className="flex items-baseline gap-3">
           <span className="text-lg font-semibold">Fable CMS</span>

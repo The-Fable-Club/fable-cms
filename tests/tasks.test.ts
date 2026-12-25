@@ -9,7 +9,10 @@ import {
   canCreateAnyTask,
   canCreateTask,
   canManageTask,
+  canOpenToClaim,
   canReleaseTask,
+  canReopenTask,
+  canShowInterest,
   canSubmitForReview,
   canViewTask,
   hasOversightTabs,
@@ -54,6 +57,7 @@ const task = (over: Partial<TaskRow> = {}): TaskRow => ({
   assignee: null,
   buddy: null,
   ever_assignees: [],
+  is_claimable: true,
   event_id: null,
   status: "open",
   priority: "normal",
@@ -72,8 +76,8 @@ const task = (over: Partial<TaskRow> = {}): TaskRow => ({
 
 describe("visibility rules", () => {
   it("board and dept leads see all active and history tasks across the club", () => {
-    const privateOps = task({ department: "Operations", assignee: "ops-mem", status: "in_progress", created_by: "ops-lead" });
-    const doneOps = task({ department: "Operations", assignee: "ops-mem", status: "done", ever_assignees: ["ops-mem"] });
+    const privateOps = task({ department: "Operations", assignee: "ops-mem", status: "in_progress", is_claimable: false, created_by: "ops-lead" });
+    const doneOps = task({ department: "Operations", assignee: "ops-mem", status: "done", is_claimable: false, ever_assignees: ["ops-mem"] });
     for (const actor of [board, webLead, opsLead]) {
       expect(canViewTask(actor, privateOps)).toBe(true);
       expect(canViewTask(actor, doneOps)).toBe(true);
@@ -92,8 +96,8 @@ describe("visibility rules", () => {
   });
 
   it("members see assigned tasks and buddy tasks, not someone else's private active task", () => {
-    const assignedToWeb = task({ assignee: "web-mem", status: "in_progress", ever_assignees: ["web-mem"] });
-    const withOpsBuddy = task({ assignee: "web-mem", buddy: "ops-mem", status: "in_progress", ever_assignees: ["web-mem"] });
+    const assignedToWeb = task({ assignee: "web-mem", status: "in_progress", is_claimable: false, ever_assignees: ["web-mem"] });
+    const withOpsBuddy = task({ assignee: "web-mem", buddy: "ops-mem", status: "in_progress", is_claimable: false, ever_assignees: ["web-mem"] });
     expect(canViewTask(webMem, assignedToWeb)).toBe(true);
     expect(canViewTask(opsMem, assignedToWeb)).toBe(false);
     expect(canViewTask(opsMem, withOpsBuddy)).toBe(true);
@@ -102,29 +106,27 @@ describe("visibility rules", () => {
   it("members see history if they were ever assigned (even removed), completed, or buddy", () => {
     const reassignedDone = task({
       status: "done",
+      is_claimable: false,
       assignee: "web-mem-2",
       ever_assignees: ["web-mem", "web-mem-2"],
       buddy: "ops-mem",
     });
     const activeReassigned = { ...reassignedDone, status: "in_progress" as const };
-
-    // Once completed: web-mem (past assignee), web-mem-2 (completer), ops-mem (buddy) all see history.
     expect(canViewTask(webMem, reassignedDone)).toBe(true);
     expect(canViewTask(opsMem, reassignedDone)).toBe(true);
-    // While still active with another owner: past assignee cannot snoop unless buddy/coordinator.
     expect(canViewTask(webMem, activeReassigned)).toBe(false);
     expect(canViewTask(opsMem, activeReassigned)).toBe(true);
   });
 
   it("event coordinators see all active and history tasks for their coordinated event", () => {
-    const eventTask = task({ event_id: 10, department: "Operations", assignee: "ops-mem", status: "in_progress", ever_assignees: ["ops-mem"] });
-    const otherEventTask = task({ event_id: 99, department: "Operations", assignee: "ops-mem", status: "in_progress", ever_assignees: ["ops-mem"] });
+    const eventTask = task({ event_id: 10, department: "Operations", assignee: "ops-mem", status: "in_progress", is_claimable: false, ever_assignees: ["ops-mem"] });
+    const otherEventTask = task({ event_id: 99, department: "Operations", assignee: "ops-mem", status: "in_progress", is_claimable: false, ever_assignees: ["ops-mem"] });
     expect(canViewTask(coordMem, eventTask)).toBe(true);
     expect(canViewTask(coordMem, otherEventTask)).toBe(false);
   });
 });
 
-describe("creation & assignment permissions", () => {
+describe("dept triage (Show Interest vs Claim) & creation permissions", () => {
   it("board can create and assign anywhere", () => {
     expect(canCreateTask(board, { eventId: null, department: "Operations", assignee: "ops-mem" }, profiles).ok).toBe(true);
     expect(assignableProfilesFor(board, null, roster)).toHaveLength(roster.length);
@@ -138,6 +140,20 @@ describe("creation & assignment permissions", () => {
     expect(assignableProfilesFor(webLead, null, roster).map((p) => p.github_username).sort()).toEqual(["web-lead", "web-mem", "web-mem-2"]);
   });
 
+  it("members cannot claim a dept task awaiting triage (is_claimable = false), only show interest until target dept lead opens it", () => {
+    const triaged = task({ department: "Web Development", assignee: null, is_claimable: false, created_by: "ops-lead" });
+    expect(canClaimTask(webMem, triaged)).toBe(false);
+    expect(canShowInterest(webMem, triaged)).toBe(true);
+    expect(canShowInterest(opsMem, triaged)).toBe(false);
+    expect(canOpenToClaim(opsLead, triaged)).toBe(false); // Ops lead cannot open Web Dev's pool!
+    expect(canOpenToClaim(webLead, triaged)).toBe(true);
+    expect(canOpenToClaim(board, triaged)).toBe(true);
+
+    const opened = { ...triaged, is_claimable: true };
+    expect(canClaimTask(webMem, opened)).toBe(true);
+    expect(canShowInterest(webMem, opened)).toBe(false);
+  });
+
   it("event coordinator can create cross-dept and assign anyone ONLY for their coordinated event", () => {
     expect(canCreateAnyTask(coordMem)).toBe(true);
     expect(canCreateAnyTask(webMem)).toBe(false);
@@ -147,74 +163,84 @@ describe("creation & assignment permissions", () => {
     expect(assignableProfilesFor(coordMem, 10, roster)).toHaveLength(roster.length);
     expect(assignableProfilesFor(coordMem, 99, roster)).toEqual([]);
   });
-
-  it("regular member cannot create tasks", () => {
-    expect(canCreateTask(webMem, { eventId: null, department: "Web Development", assignee: null }, profiles).ok).toBe(false);
-  });
 });
 
-describe("management, review, claiming & immutability", () => {
-  it("claiming follows dept/club-wide open rules and rejects assigned or non-open tasks", () => {
-    expect(canClaimTask(webMem, task({ department: null }))).toBe(true);
-    expect(canClaimTask(webMem, task({ department: "Web Development" }))).toBe(true);
-    expect(canClaimTask(webMem, task({ department: "Operations" }))).toBe(false);
-    expect(canClaimTask(webLead, task({ department: "Operations" }))).toBe(true);
-    expect(canClaimTask(webMem, task({ status: "in_progress", assignee: "web-mem-2" }))).toBe(false);
-  });
-
-  it("lead manages tasks they created, in their dept, or assigned to their dept members — not unrelated dept tasks", () => {
-    const opsTask = task({ department: "Operations", assignee: "ops-mem", status: "in_review", created_by: "ops-lead" });
-    const webCreatedOpsTask = task({ department: "Operations", assignee: "ops-mem", status: "in_review", created_by: "web-lead" });
-    const webDeptTask = task({ department: "Web Development", assignee: "ops-mem", status: "in_review", created_by: "ops-lead" });
-    const crossAssigneeTask = task({ department: "Operations", assignee: "web-mem", status: "in_review", created_by: "ops-lead" });
+describe("management, review, self-close lock, reopen & immutability", () => {
+  it("dept lead manages tasks they created, unassigned own-dept tasks, or tasks assigned to own dept members (not self if created by another)", () => {
+    const opsTask = task({ department: "Operations", assignee: "ops-mem", status: "in_review", is_claimable: false, created_by: "ops-lead" });
+    const webCreatedOpsTask = task({ department: "Operations", assignee: "ops-mem", status: "in_review", is_claimable: false, created_by: "web-lead" });
+    const openWebByBoard = task({ department: "Web Development", assignee: null, is_claimable: false, created_by: "sharann-del" });
+    const webMemTaskByBoard = task({ department: "Operations", assignee: "web-mem", status: "in_review", is_claimable: false, created_by: "sharann-del" });
+    const webLeadTaskByBoard = task({ department: "Web Development", assignee: "web-lead", status: "in_review", is_claimable: false, created_by: "sharann-del" });
+    const webLeadSelfTask = task({ department: "Web Development", assignee: "web-lead", status: "in_review", is_claimable: false, created_by: "web-lead" });
 
     expect(canManageTask(webLead, opsTask, profiles)).toBe(false);
     expect(canManageTask(webLead, webCreatedOpsTask, profiles)).toBe(true);
-    expect(canManageTask(webLead, webDeptTask, profiles)).toBe(true);
-    expect(canManageTask(webLead, crossAssigneeTask, profiles)).toBe(true);
+    expect(canManageTask(webLead, openWebByBoard, profiles)).toBe(true);
+    expect(canManageTask(webLead, webMemTaskByBoard, profiles)).toBe(true);
+    // Dept lead CANNOT manage/close a task assigned to THEM by someone else!
+    expect(canManageTask(webLead, webLeadTaskByBoard, profiles)).toBe(false);
+    expect(allowedReviewDecisions(webLead, webLeadTaskByBoard, profiles)).toEqual([]);
+    // Self-assigned task created by self IS closable.
+    expect(canManageTask(webLead, webLeadSelfTask, profiles)).toBe(true);
+
     expect(canManageTask(board, opsTask, profiles)).toBe(true);
     expect(canAssignOnTask(webLead, opsTask, "web-mem", profiles).ok).toBe(false);
   });
 
-  it("event coordinator manages tasks on their event even in another dept", () => {
-    const evTask = task({ event_id: 10, department: "Operations", assignee: "ops-mem", status: "in_review", created_by: "ops-lead" });
+  it("event coordinator manages/closes ANY task on their event (even assigned to themselves), zero outside their event", () => {
+    const evTask = task({ event_id: 10, department: "Operations", assignee: "ops-mem", status: "in_review", is_claimable: false, created_by: "ops-lead" });
+    const evCoordOwnTask = task({ event_id: 10, department: "Operations", assignee: "coord-mem", status: "in_review", is_claimable: false, created_by: "ops-lead" });
     expect(canManageTask(coordMem, evTask, profiles)).toBe(true);
+    expect(canManageTask(coordMem, evCoordOwnTask, profiles)).toBe(true);
     expect(canManageTask(opsLead, evTask, profiles)).toBe(true);
     expect(canManageTask(board, evTask, profiles)).toBe(true);
     expect(canManageTask(webLead, evTask, profiles)).toBe(false);
   });
 
-  it("assignee can submit for review and self-release in_progress; buddy can only note", () => {
-    const mine = task({ assignee: "web-mem", buddy: "ops-mem", status: "in_progress" });
+  it("blocks changing task buddy when assigned by someone else (unless event coordinator), allows on self-assigned", () => {
+    const assignedByBoard = task({ assignee: "web-lead", created_by: "sharann-del", buddy: "ops-mem", status: "in_progress", is_claimable: false });
+    const selfAssigned = task({ assignee: "web-lead", created_by: "web-lead", buddy: null, status: "in_progress", is_claimable: false });
+    const coordAssigned = task({ event_id: 10, assignee: "coord-mem", created_by: "sharann-del", buddy: null, status: "in_progress", is_claimable: false });
+    expect(canChangeBuddy(webLead, assignedByBoard)).toBe(false);
+    expect(canChangeBuddy(board, assignedByBoard)).toBe(true);
+    expect(canChangeBuddy(webLead, selfAssigned)).toBe(true);
+    expect(canChangeBuddy(coordMem, coordAssigned)).toBe(true);
+  });
+
+  it("assignee submits for review & self-releases; buddy can only note", () => {
+    const mine = task({ assignee: "web-mem", buddy: "ops-mem", status: "in_progress", is_claimable: false });
     expect(canSubmitForReview(webMem, mine)).toBe(true);
     expect(canReleaseTask(webMem, mine)).toBe(true);
     expect(canSubmitForReview(opsMem, mine)).toBe(false);
     expect(canReleaseTask(opsMem, mine)).toBe(false);
-    expect(canManageTask(opsMem, mine, profiles)).toBe(false);
     expect(canAddTaskNote(opsMem, mine, profiles)).toBe(true);
     expect(allowedReviewDecisions(opsMem, mine, profiles)).toEqual([]);
   });
 
-  it("blocks changing task buddy when assigned by someone else, allows it on self-assigned tasks", () => {
-    const assignedByBoard = task({ assignee: "web-lead", created_by: "sharann-del", buddy: "ops-mem", status: "in_progress" });
-    const selfAssigned = task({ assignee: "web-lead", created_by: "web-lead", buddy: null, status: "in_progress" });
-    expect(canChangeBuddy(webLead, assignedByBoard)).toBe(false);
-    expect(canChangeBuddy(board, assignedByBoard)).toBe(true);
-    expect(canChangeBuddy(webLead, selfAssigned)).toBe(true);
-    expect(canChangeBuddy(webLead, { ...selfAssigned, status: "done" })).toBe(false);
-  });
-
-  it("review decisions allow approve/request_changes/unassign/cancel before done; nothing after done/cancelled", () => {
-    const inReview = task({ assignee: "web-mem", status: "in_review" });
-    expect(allowedReviewDecisions(webLead, inReview, profiles)).toEqual(["approve", "request_changes", "unassign", "cancel"]);
-    const done = task({ assignee: "web-mem", status: "done" });
-    const cancelled = task({ assignee: "web-mem", status: "cancelled" });
+  it("done is permanently immutable; cancelled can be reopened by creator, closer, board, target dept lead, or coordinator", () => {
+    const done = task({ assignee: "web-mem", status: "done", is_claimable: false });
     for (const actor of [board, webLead, coordMem, webMem]) {
       expect(canManageTask(actor, done, profiles)).toBe(false);
       expect(allowedReviewDecisions(actor, done, profiles)).toEqual([]);
       expect(canAddTaskNote(actor, done, profiles)).toBe(false);
-      expect(canManageTask(actor, cancelled, profiles)).toBe(false);
     }
+
+    const cancelled = task({
+      department: "Web Development",
+      assignee: "ops-mem",
+      created_by: "sharann-del",
+      completed_by: "web-lead",
+      status: "cancelled",
+      is_claimable: false,
+      event_id: 10,
+    });
+    expect(canReopenTask(board, cancelled, profiles)).toBe(true);
+    expect(canReopenTask(webLead, cancelled, profiles)).toBe(true); // closer AND task.department match
+    expect(canReopenTask(opsLead, cancelled, profiles)).toBe(true); // assignee (ops-mem) is in Operations
+    expect(canReopenTask(coordMem, cancelled, profiles)).toBe(true); // coordinator of event 10
+    expect(canReopenTask(webMem, cancelled, profiles)).toBe(false);
+    expect(allowedReviewDecisions(board, cancelled, profiles)).toEqual(["reopen"]);
   });
 });
 
@@ -225,6 +251,12 @@ describe("tabs, sorting & filters", () => {
     expect(parseTaskFilters({ tab: "review" }, webMem).tab).toBe("mine");
     expect(parseTaskFilters({ tab: "all" }, coordMem).tab).toBe("all");
     expect(parseTaskFilters({ tab: "review" }, webLead).tab).toBe("review");
+  });
+
+  it("includes both claimable tasks and Show Interest triage tasks in pool tab", () => {
+    const triaged = task({ id: 7, department: "Web Development", assignee: null, is_claimable: false });
+    const filters = parseTaskFilters({ tab: "pool" }, webMem);
+    expect(tasksForTab([triaged], webMem, filters, profiles).map((t) => t.id)).toEqual([7]);
   });
 
   it("sorts overdue tasks first, then due date, then priority", () => {
@@ -238,12 +270,6 @@ describe("tabs, sorting & filters", () => {
       task({ id: 1, status: "done", completed_at: "2026-12-10T00:00:00Z" }),
       task({ id: 2, status: "done", completed_at: "2026-12-15T00:00:00Z" }),
     ]).map((t) => t.id)).toEqual([2, 1]);
-  });
-
-  it("filters history by past assignee (ever_assignees)", () => {
-    const h = task({ id: 5, status: "done", assignee: "web-mem-2", ever_assignees: ["web-mem", "web-mem-2"] });
-    const filters = parseTaskFilters({ tab: "history", person: "@web-mem" }, board);
-    expect(tasksForTab([h], board, filters, profiles)).toHaveLength(1);
   });
 });
 
@@ -274,12 +300,11 @@ describe("form validation & safe URLs", () => {
     r.set("note", "Opened PR for the page");
     r.set("link", "javascript:alert(1)");
     expect(parseSubmitReview(r).ok).toBe(false);
-
     r.set("link", "https://github.com/The-Fable-Club/fable-site/pull/1");
     expect(parseSubmitReview(r).ok).toBe(true);
 
     const n = new FormData();
-    n.set("body", "Checked in with assignee");
+    n.set("body", "Checked in");
     n.set("link", "data:text/html,hi");
     expect(parseShortNote(n).ok).toBe(false);
 

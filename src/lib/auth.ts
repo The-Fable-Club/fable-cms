@@ -1,8 +1,6 @@
 import "server-only";
 import { redirect } from "next/navigation";
-import { isLocalTasksDev } from "@/lib/local-dev";
-import { getLocalDevAdmin } from "@/lib/local-tasks-pg";
-import { can, roleFromRank, type Action, type Role } from "@/lib/roles";
+import { can, roleFromLegacyRank, roleFromRank, type Action, type Role } from "@/lib/roles";
 import { createClient } from "@/lib/supabase/server";
 
 export type Admin = {
@@ -15,18 +13,11 @@ export type Admin = {
 /**
  * The signed-in person with a CMS role, or null.
  *
- * Authorisation is decided by the database, not by this app: `role_rank()` reads the GitHub
- * username from `auth.identities` (set by the provider, not editable by the user) and looks it
- * up in the `admins` table. The row level security policies use the same function, so even a
- * request that skips this app gets the same answer. The username here is only for display.
+ * Authorisation is decided by the database, not by this app: `cms_rank()` / `role_rank()` reads
+ * the GitHub username from `auth.identities` (set by the provider, not editable by the user) and
+ * looks it up in the `admins` table.
  */
 export async function getAdmin(): Promise<Admin | null> {
-  // Strictly dev-only local Docker Postgres harness (dead-code eliminated in production builds).
-  if (isLocalTasksDev()) {
-    const local = await getLocalDevAdmin();
-    return local ? { username: local.username, role: local.role, avatar: local.avatar } : null;
-  }
-
   const supabase = await createClient();
   // getUser() asks the Auth server to validate the session, unlike a cookie read.
   const {
@@ -39,13 +30,17 @@ export async function getAdmin(): Promise<Admin | null> {
   if (!username) return null;
 
   let role: Role | null = null;
-  const ranked = await supabase.rpc("role_rank");
-  if (!ranked.error) {
-    role = roleFromRank(ranked.data as number);
+  const cmsRanked = await supabase.rpc("cms_rank");
+  if (!cmsRanked.error) {
+    role = roleFromRank(cmsRanked.data as number);
   } else {
-    // Before migration 0006 only is_admin()/is_owner() exist: owners stay owners, other admins act as admins.
-    const [admin, owner] = await Promise.all([supabase.rpc("is_admin"), supabase.rpc("is_owner")]);
-    role = owner.data === true ? "owner" : admin.data === true ? "admin" : null;
+    const ranked = await supabase.rpc("role_rank");
+    if (!ranked.error) {
+      role = roleFromLegacyRank(ranked.data as number);
+    } else {
+      const [admin, owner] = await Promise.all([supabase.rpc("is_admin"), supabase.rpc("is_owner")]);
+      role = owner.data === true ? "owner" : admin.data === true ? "admin" : null;
+    }
   }
   if (!role) return null;
 

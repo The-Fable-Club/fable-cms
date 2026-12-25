@@ -1,7 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { publicEnv } from "@/lib/env";
-import { isLocalTasksDev } from "@/lib/local-dev";
 
 // Pages that work without a session. Everything else needs one.
 const PUBLIC_PATHS = [/^\/login(\/|$)/, /^\/auth\//, /^\/api\/health$/, /^\/api\/hooks\//];
@@ -13,8 +12,6 @@ const PUBLIC_PATHS = [/^\/login(\/|$)/, /^\/auth\//, /^\/api\/health$/, /^\/api\
  * database's row level security.
  */
 export async function updateSession(request: NextRequest) {
-  if (isLocalTasksDev()) return NextResponse.next({ request });
-
   let response = NextResponse.next({ request });
   const { url, anon } = publicEnv();
 

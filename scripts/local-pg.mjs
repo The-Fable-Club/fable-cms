@@ -1,33 +1,71 @@
-// Local-only Docker Postgres harness for testing migrations 0001..0023, RLS, triggers, RPCs,
-// and running the Task Manager UI locally WITHOUT touching staging or production Supabase.
+// Local-only Docker Postgres + PostgREST replica for testing migrations 0001..0023,
+// real Postgres RLS/triggers/RPCs, and running the entire CMS UI locally against
+// a clone of the production backup WITHOUT touching staging or production Supabase.
 //
 // Usage:
-//   node scripts/local-pg.mjs up      # start container (if needed), reset DB, apply 0001..0023, seed local demo data
-//   node scripts/local-pg.mjs reset   # wipe public schema & re-apply 0001..0023 + seed
-//   node scripts/local-pg.mjs stop    # stop and remove the local container
-//
-// Connection string: postgres://postgres:postgres@127.0.0.1:5439/fable_local
+//   node scripts/local-pg.mjs up                     # start DB + PostgREST, apply 0001..0023, restore newest backup
+//   node scripts/local-pg.mjs up --from-backup x.json
+//   node scripts/local-pg.mjs reset
+//   node scripts/local-pg.mjs stop                   # remove local DB & PostgREST containers
 
+import { createHmac } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import pg from "pg";
 
-const CONTAINER = "fable-cms-local-pg";
-const PORT = process.env.LOCAL_PG_PORT || "5439";
+const NET_NAME = "fable-local-net";
+const PG_CONTAINER = "fable-cms-local-pg";
+const REST_CONTAINER = "fable-cms-local-rest";
+const PG_PORT = process.env.LOCAL_PG_PORT || "5439";
+const REST_PORT = process.env.LOCAL_REST_PORT || "54392";
 const DB_NAME = "fable_local";
-const DB_URL = `postgres://postgres:postgres@127.0.0.1:${PORT}/${DB_NAME}`;
+const DB_URL = `postgres://postgres:postgres@127.0.0.1:${PG_PORT}/${DB_NAME}`;
 const MIGRATIONS_DIR = resolve(import.meta.dirname, "../supabase/migrations");
+const BACKUPS_DIR = resolve(import.meta.dirname, "../backups");
+
+export const LOCAL_JWT_SECRET = "local-dev-only-jwt-secret-min-32-chars-ok";
+
+export function signLocalJwt(payload) {
+  const b64url = (obj) =>
+    Buffer.from(JSON.stringify(obj))
+      .toString("base64")
+      .replace(/=/g, "")
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_");
+  const header = b64url({ alg: "HS256", typ: "JWT" });
+  const body = b64url(payload);
+  const sig = createHmac("sha256", LOCAL_JWT_SECRET)
+    .update(`${header}.${body}`)
+    .digest("base64")
+    .replace(/=/g, "")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_");
+  return `${header}.${body}.${sig}`;
+}
+
+export const LOCAL_ANON_JWT = signLocalJwt({
+  role: "anon",
+  iss: "supabase-local",
+  iat: 1700000000,
+  exp: 2200000000,
+});
 
 const SUPABASE_STUB_SQL = `
-create extension if not exists pgcrypto;
+create schema if not exists extensions;
+create extension if not exists pgcrypto with schema extensions;
+grant usage on schema extensions to anon, authenticated, service_role;
 
 do $$ begin
   if not exists (select 1 from pg_roles where rolname = 'anon') then create role anon nologin noinherit; end if;
   if not exists (select 1 from pg_roles where rolname = 'authenticated') then create role authenticated nologin noinherit; end if;
   if not exists (select 1 from pg_roles where rolname = 'service_role') then create role service_role nologin bypassrls; end if;
+  if not exists (select 1 from pg_roles where rolname = 'authenticator') then
+    create role authenticator noinherit login password 'localdev';
+  end if;
 end $$;
 
+grant anon, authenticated, service_role to authenticator;
 grant usage on schema public to anon, authenticated, service_role;
 alter default privileges in schema public grant all on tables to service_role;
 alter default privileges in schema public grant select, insert, update, delete on tables to anon, authenticated;
@@ -110,27 +148,37 @@ create or replace function net.http_post(
 language sql as $$ select 0::bigint $$;
 `;
 
-export const LOCAL_PERSONAS = [
-  { uid: "00000000-0000-4000-8000-000000000101", username: "haise-727", cmsRole: "owner", displayName: "Haise", taskRole: "board", department: null },
-  { uid: "00000000-0000-4000-8000-000000000102", username: "sharann-del", cmsRole: "owner", displayName: "Sharann M", taskRole: "board", department: null },
-  { uid: "00000000-0000-4000-8000-000000000103", username: "dhritivaz", cmsRole: "owner", displayName: "Dhriti Vaz", taskRole: "board", department: null },
-  { uid: "00000000-0000-4000-8000-000000000104", username: "web-lead", cmsRole: "admin", displayName: "Skandan (Web Lead)", taskRole: "lead", department: "Web Development" },
-  { uid: "00000000-0000-4000-8000-000000000105", username: "ops-lead", cmsRole: "admin", displayName: "Rakshith (Ops Lead)", taskRole: "lead", department: "Operations" },
-  { uid: "00000000-0000-4000-8000-000000000106", username: "tech-lead", cmsRole: "creator", displayName: "Sanjani (Cloud Lead)", taskRole: "lead", department: "Cloud DevOps & Security" },
-  { uid: "00000000-0000-4000-8000-000000000107", username: "web-mem", cmsRole: "member", displayName: "Aarav (Web)", taskRole: "member", department: "Web Development" },
-  { uid: "00000000-0000-4000-8000-000000000108", username: "tech-mem", cmsRole: "member", displayName: "Meera (Cloud)", taskRole: "member", department: "Cloud DevOps & Security" },
-  { uid: "00000000-0000-4000-8000-000000000109", username: "ops-mem", cmsRole: "member", displayName: "Rohan (Ops & Coord)", taskRole: "member", department: "Operations" },
-  { uid: "00000000-0000-4000-8000-000000000110", username: "design-mem", cmsRole: "member", displayName: "Ananya (Creative)", taskRole: "member", department: "Creative & Communications" },
+// Extra local test personas (added only if not already present in the restored backup).
+const EXTRA_TEST_PERSONAS = [
+  { username: "zz-creator", cmsRole: "creator", displayName: "Test Creator", taskRole: "member", department: "Creative & Communications" },
+  { username: "zz-web-lead", cmsRole: "member", displayName: "Test Web Lead", taskRole: "lead", department: "Web Development" },
+  { username: "zz-ops-lead", cmsRole: "member", displayName: "Test Ops Lead", taskRole: "lead", department: "Operations" },
+  { username: "zz-web-mem", cmsRole: "club_member", displayName: "Test Web Club Member", taskRole: "member", department: "Web Development" },
+  { username: "zz-ops-mem", cmsRole: "club_member", displayName: "Test Ops Club Member", taskRole: "member", department: "Operations" },
 ];
+
+// Deterministic UUID v4-shaped IDs from username so sessions survive local resets.
+function deterministicUid(username) {
+  const hex = Buffer.from(username).toString("hex").padEnd(20, "0").slice(0, 12);
+  return `00000000-0000-4000-8000-${hex}`;
+}
 
 function docker(args, opts = {}) {
   return execFileSync("docker", args, { stdio: "pipe", encoding: "utf8", ...opts });
 }
 
+function ensureNetwork() {
+  try {
+    docker(["network", "inspect", NET_NAME]);
+  } catch {
+    docker(["network", "create", NET_NAME]);
+  }
+}
+
 function waitForPostgres() {
   for (let i = 0; i < 40; i++) {
     try {
-      docker(["exec", CONTAINER, "pg_isready", "-U", "postgres", "-d", DB_NAME]);
+      docker(["exec", PG_CONTAINER, "pg_isready", "-U", "postgres", "-d", DB_NAME]);
       return;
     } catch {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
@@ -139,35 +187,100 @@ function waitForPostgres() {
   throw new Error("Local Postgres container did not become ready in time.");
 }
 
-function ensureContainer() {
+function ensurePostgres() {
+  ensureNetwork();
   try {
-    const running = docker(["inspect", "-f", "{{.State.Running}}", CONTAINER]).trim();
+    const running = docker(["inspect", "-f", "{{.State.Running}}", PG_CONTAINER]).trim();
     if (running !== "true") {
-      docker(["start", CONTAINER]);
+      docker(["start", PG_CONTAINER]);
+    }
+    try {
+      docker(["network", "connect", NET_NAME, PG_CONTAINER]);
+    } catch {
+      // already attached
     }
   } catch {
     docker([
       "run",
       "-d",
       "--name",
-      CONTAINER,
+      PG_CONTAINER,
+      "--network",
+      NET_NAME,
       "-e",
       "POSTGRES_PASSWORD=postgres",
       "-e",
       `POSTGRES_DB=${DB_NAME}`,
       "-p",
-      `127.0.0.1:${PORT}:5432`,
+      `127.0.0.1:${PG_PORT}:5432`,
       "postgres:16-alpine",
     ]);
   }
   waitForPostgres();
 }
 
-async function applyMigrationsAndSeed() {
+function restartPostgrest() {
+  try {
+    docker(["rm", "-f", REST_CONTAINER]);
+  } catch {
+    // not running
+  }
+  docker([
+    "run",
+    "-d",
+    "--name",
+    REST_CONTAINER,
+    "--network",
+    NET_NAME,
+    "-e",
+    `PGRST_DB_URI=postgres://authenticator:localdev@${PG_CONTAINER}:5432/${DB_NAME}`,
+    "-e",
+    "PGRST_DB_SCHEMAS=public",
+    "-e",
+    "PGRST_DB_ANON_ROLE=anon",
+    "-e",
+    `PGRST_JWT_SECRET=${LOCAL_JWT_SECRET}`,
+    "-p",
+    `127.0.0.1:${REST_PORT}:3000`,
+    "postgrest/postgrest:latest",
+  ]);
+}
+
+function resolveBackupFile(explicitArg) {
+  if (explicitArg) {
+    const p = resolve(process.cwd(), explicitArg);
+    if (!existsSync(p)) throw new Error(`Backup file not found: ${p}`);
+    return p;
+  }
+  if (!existsSync(BACKUPS_DIR)) return null;
+  const files = readdirSync(BACKUPS_DIR)
+    .filter((f) => f.endsWith(".json") && !f.startsWith("staging-"))
+    .sort();
+  if (!files.length) return null;
+  return resolve(BACKUPS_DIR, files[files.length - 1]);
+}
+
+const RESTORE_ORDER = [
+  "admins",
+  "aims",
+  "club_settings",
+  "media",
+  "events",
+  "members",
+  "releases",
+  "applications",
+  "registrations",
+  "event_questions",
+  "attendance_checkpoints",
+  "attendance_roster",
+  "attendance_marks",
+  "audit_log",
+];
+
+async function applyMigrationsAndClone(backupPath) {
   const client = new pg.Client({ connectionString: DB_URL, ssl: false });
   await client.connect();
   try {
-    // Clean reset so repeated runs are deterministic.
     await client.query("drop schema if exists public cascade; create schema public;");
     await client.query(SUPABASE_STUB_SQL);
 
@@ -177,195 +290,128 @@ async function applyMigrationsAndSeed() {
 
     for (const file of files) {
       let sql = readFileSync(resolve(MIGRATIONS_DIR, file), "utf8");
-      // Plain postgres:16-alpine doesn't ship Supabase's pg_net extension; stub net.http_post handles it locally.
       if (file === "0010_application_alert.sql") {
         sql = sql.replace(/^\s*create\s+extension\b.*pg_net.*$/gim, "-- (local stub: pg_net omitted)");
       }
-      try {
-        await client.query(sql);
-      } catch (e) {
-        console.error(`Failed applying migration ${file}:`, e.message);
-        throw e;
-      }
+      await client.query(sql);
       console.log(`applied ${file}`);
     }
 
-    // Seed local personas (auth.users + auth.identities + admins + task_profiles)
-    for (const p of LOCAL_PERSONAS) {
-      await client.query(
-        `insert into auth.users (id, instance_id, aud, role, email)
-         values ($1, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', $2)
-         on conflict (id) do nothing`,
-        [p.uid, `${p.username}@local.test`],
+    if (backupPath) {
+      const backup = JSON.parse(readFileSync(backupPath, "utf8"));
+      const tables = backup.tables ?? {};
+      // Temporarily disable audit & rate-limit triggers while restoring exact snapshot rows
+      await client.query("set session_replication_role = 'replica'");
+      try {
+        for (const table of RESTORE_ORDER) {
+          const rows = tables[table];
+          if (!Array.isArray(rows) || rows.length === 0) continue;
+          const res = await client.query(
+            `insert into public."${table}" overriding system value
+             select * from json_populate_recordset(null::public."${table}", $1::json)
+             on conflict do nothing`,
+            [JSON.stringify(rows)],
+          );
+          console.log(`restored ${table.padEnd(24)} ${res.rowCount}/${rows.length} rows`);
+        }
+      } finally {
+        await client.query("set session_replication_role = 'origin'");
+      }
+
+      // Reset all identity sequences so new inserts don't collide with restored IDs
+      const seqs = await client.query(
+        `select t.relname as tbl, a.attname as col
+         from pg_class t
+         join pg_namespace n on n.oid = t.relnamespace
+         join pg_attribute a on a.attrelid = t.oid
+         where n.nspname = 'public' and t.relkind = 'r' and a.attidentity <> ''`,
       );
+      for (const { tbl, col } of seqs.rows) {
+        await client.query(
+          `select setval(pg_get_serial_sequence($1, $2), coalesce((select max(${col}) from public.${tbl}), 1), true)`,
+          [`public.${tbl}`, col],
+        );
+      }
+
+      // Ensure task_profiles exists for every restored admin
       await client.query(
-        `insert into auth.identities (user_id, provider, provider_id, identity_data)
-         values ($1, 'github', $2, $3::jsonb)`,
-        [p.uid, p.username, JSON.stringify({ user_name: p.username, sub: p.username })],
+        `insert into public.task_profiles (github_username, task_role, updated_by)
+         select a.github_username,
+                case when a.github_username in ('sharann-del', 'dhritivaz', 'haise-727') then 'board' else 'member' end,
+                'local-clone'
+         from public.admins a
+         on conflict (github_username) do nothing`,
       );
+      console.log(`cloned backup: ${backupPath}`);
+    }
+
+    // Create auth.users + auth.identities for every admin in public.admins (restored + test)
+    for (const p of EXTRA_TEST_PERSONAS) {
       await client.query(
         `insert into public.admins (github_username, role, added_by)
          values ($1, $2, 'local-seed')
-         on conflict (github_username) do update set role = excluded.role`,
+         on conflict (github_username) do nothing`,
         [p.username, p.cmsRole],
       );
       await client.query(
-        `insert into public.task_profiles (github_username, display_name, task_role, department, updated_by)
-         values ($1, $2, $3, $4, 'local-seed')
-         on conflict (github_username) do update
-         set display_name = excluded.display_name, task_role = excluded.task_role, department = excluded.department`,
+        `update public.task_profiles
+         set display_name = case when display_name = '' then $2 else display_name end,
+             task_role = $3,
+             department = $4
+         where github_username = $1 and updated_by in ('system', 'migration-0023', 'local-clone')`,
         [p.username, p.displayName, p.taskRole, p.department],
       );
     }
 
-    // Seed sample events
-    const ev1 = (
+    const { rows: allAdmins } = await client.query(`select github_username from public.admins order by github_username`);
+    for (const { github_username } of allAdmins) {
+      const uid = deterministicUid(github_username);
       await client.query(
-        `insert into public.events (slug, title, kind, date_mode, start_date, time_mode, time_text, venue_mode, venue, seats_mode, apply_mode, summary, draft)
-         values ('local-blind-build', 'Blind Build 2026', 'Hackathon', 'exact', '2026-12-28', 'text', '9:00 AM', 'text', 'Auditorium', 'open', 'none', 'Local sample hackathon for testing task coordination.', false)
-         returning id`,
-      )
-    ).rows[0].id;
-    const ev2 = (
+        `insert into auth.users (id, instance_id, aud, role, email)
+         values ($1, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', $2)
+         on conflict (id) do nothing`,
+        [uid, `${github_username}@local.test`],
+      );
       await client.query(
-        `insert into public.events (slug, title, kind, date_mode, start_date, time_mode, time_text, venue_mode, venue, seats_mode, apply_mode, summary, draft)
-         values ('local-ai-workshop', 'Agentic AI Workshop', 'Workshop', 'exact', '2027-01-12', 'tba', '', 'tba', '', 'open', 'none', 'Local sample workshop draft.', true)
-         returning id`,
-      )
-    ).rows[0].id;
+        `delete from auth.identities where user_id = $1`,
+        [uid],
+      );
+      await client.query(
+        `insert into auth.identities (user_id, provider, provider_id, identity_data)
+         values ($1, 'github', $2, $3::jsonb)`,
+        [uid, github_username, JSON.stringify({ user_name: github_username, sub: github_username })],
+      );
+    }
 
-    // Assign Rohan (ops-mem) as Event Coordinator for Blind Build 2026 (demonstrates member + event coordinator!)
-    await client.query(
-      `insert into public.event_coordinators (event_id, github_username, assigned_by)
-       values ($1, 'ops-mem', 'sharann-del')`,
-      [ev1],
-    );
-
-    // Seed sample tasks covering every state & visibility case
-    const asUser = async (uid, sql, params = []) => {
-      await client.query("begin");
-      try {
-        await client.query("set local role authenticated");
-        await client.query(
-          "select set_config('request.jwt.claims', $1, true), set_config('request.jwt.claim.sub', $2, true)",
-          [JSON.stringify({ sub: uid, role: "authenticated" }), uid],
-        );
-        const r = await client.query(sql, params);
-        await client.query("commit");
-        return r.rows[0];
-      } catch (e) {
-        await client.query("rollback");
-        throw e;
-      }
-    };
-
-    const byName = Object.fromEntries(LOCAL_PERSONAS.map((p) => [p.username, p.uid]));
-
-    // 1. Club-wide open task (everyone can see & claim)
-    await asUser(byName["dhritivaz"], `select public.create_task($1,$2,$3,$4,$5,$6,$7,$8)`, [
-      "Book main auditorium microphones",
-      "Confirm 2 wireless mics + backup batteries with estate office.",
-      null,
-      null,
-      "ops-lead",
-      ev1,
-      "high",
-      "2026-12-23",
-    ]);
-
-    // 2. Web Dev dept open task (only Web Dev + leads/board + event coord can see & claim)
-    await asUser(byName["web-lead"], `select public.create_task($1,$2,$3,$4,$5,$6,$7,$8)`, [
-      "Add countdown timer to registration page",
-      "Match existing serif/mono styling; no new packages.",
-      "Web Development",
-      null,
-      "tech-mem",
-      ev1,
-      "normal",
-      "2026-12-24",
-    ]);
-
-    // 3. Assigned cross-dept task with buddy (assigned to web-mem, buddy tech-mem)
-    await asUser(byName["sharann-del"], `select public.create_task($1,$2,$3,$4,$5,$6,$7,$8)`, [
-      "Wire Blind Build dataset download links",
-      "Upload zip links and verify checksums before opening draw.",
-      "Web Development",
-      "web-mem",
-      "tech-mem",
-      ev1,
-      "urgent",
-      "2026-12-19",
-    ]);
-
-    // 4. In-review task ready for PR-style review
-    const revRow = await asUser(byName["ops-lead"], `select public.create_task($1,$2,$3,$4,$5,$6,$7,$8)`, [
-      "Draft volunteer shift sheet",
-      "Split check-in, stage, and helpdesk slots across 6 hours.",
-      "Operations",
-      "ops-mem",
-      "dhritivaz",
-      ev1,
-      "normal",
-      "2026-12-26",
-    ]);
-    await asUser(byName["ops-mem"], `select public.submit_task_for_review($1,$2,$3)`, [
-      revRow.create_task.task.id,
-      "Created shift matrix for all 12 volunteers covering 8:00 AM - 4:00 PM.",
-      "https://example.com/shift-sheet",
-    ]);
-
-    // 5. Completed (immutable) task where web-mem was previously assigned, released, then completed by web-lead
-    const doneRow = await asUser(byName["sharann-del"], `select public.create_task($1,$2,$3,$4,$5,$6,$7,$8)`, [
-      "Publish Blind Build teaser poster",
-      "Post teaser on Instagram and WhatsApp groups.",
-      "Creative & Communications",
-      "web-mem",
-      "design-mem",
-      ev1,
-      "high",
-      "2026-12-18",
-    ]);
-    const doneId = doneRow.create_task.task.id;
-    await asUser(byName["web-mem"], `select public.release_task($1,$2)`, [doneId, "Switched to exam prep, releasing for design team."]);
-    await asUser(byName["design-mem"], `select public.claim_task($1)`, [doneId]);
-    await asUser(byName["design-mem"], `select public.submit_task_for_review($1,$2,$3)`, [
-      doneId,
-      "Published teaser across IG story + feed.",
-      "https://example.com/teaser",
-    ]);
-    await asUser(byName["sharann-del"], `select public.review_task($1,$2,$3)`, [doneId, "approve", "Looks great, closing."]);
-
-    // 6. Cross-dept request opened by Cloud Lead targeting Creative (open, unclaimed)
-    await asUser(byName["tech-lead"], `select public.create_task($1,$2,$3,$4,$5,$6,$7,$8)`, [
-      "Create architecture diagram for workshop deck",
-      "Clean light-mode SVG showing agent tool-calling loop.",
-      "Creative & Communications",
-      null,
-      "tech-lead",
-      ev2,
-      "normal",
-      "2027-01-05",
-    ]);
-
-    console.log(`\nLocal Docker Postgres ready: ${DB_URL}`);
-    console.log(`Seeded ${LOCAL_PERSONAS.length} personas, 2 events (Blind Build id=${ev1}, AI Workshop id=${ev2}), and 6 sample tasks.`);
+    console.log(`\nLocal Docker Postgres: ${DB_URL}`);
+    console.log(`Local PostgREST:       http://127.0.0.1:${REST_PORT}`);
+    console.log(`Seeded auth identities for ${allAdmins.length} CMS accounts.`);
   } finally {
     await client.end();
   }
 }
 
-const cmd = process.argv[2] ?? "up";
-if (cmd === "stop") {
-  try {
-    docker(["rm", "-f", CONTAINER]);
-    console.log(`Removed container ${CONTAINER}.`);
-  } catch {
-    console.log(`Container ${CONTAINER} was not running.`);
+const isCli = import.meta.url === `file://${process.argv[1]}`;
+if (isCli) {
+  const cmd = process.argv[2] ?? "up";
+  if (cmd === "stop") {
+    for (const name of [REST_CONTAINER, PG_CONTAINER]) {
+      try {
+        docker(["rm", "-f", name]);
+        console.log(`Removed ${name}.`);
+      } catch {
+        console.log(`${name} not running.`);
+      }
+    }
+  } else if (cmd === "up" || cmd === "reset") {
+    const idx = process.argv.indexOf("--from-backup");
+    const explicit = idx > -1 ? process.argv[idx + 1] : undefined;
+    const backupPath = resolveBackupFile(explicit);
+    ensurePostgres();
+    await applyMigrationsAndClone(backupPath);
+    restartPostgrest();
+  } else {
+    console.error("Usage: node scripts/local-pg.mjs [up|reset|stop] [--from-backup path]");
+    process.exit(1);
   }
-} else if (cmd === "up" || cmd === "reset") {
-  ensureContainer();
-  await applyMigrationsAndSeed();
-} else {
-  console.error("Usage: node scripts/local-pg.mjs [up|reset|stop]");
-  process.exit(1);
 }

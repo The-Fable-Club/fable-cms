@@ -1,5 +1,7 @@
 import { redirect } from "next/navigation";
+import { LocalPersonaBar } from "@/components/local-persona-bar";
 import { getAdmin } from "@/lib/auth";
+import { fetchLocalPersonas, isLocalSupabaseProxy } from "@/lib/local-dev-proxy";
 import { createClient } from "@/lib/supabase/server";
 import { signInWithGitHub } from "./actions";
 
@@ -23,10 +25,13 @@ export default async function LoginPage({
   const {
     data: { user },
   } = await supabase.auth.getUser();
+  const localPersonas = isLocalSupabaseProxy() ? await fetchLocalPersonas() : [];
 
   return (
     <main className="grid min-h-dvh place-items-center px-6">
-      <div className="w-full max-w-sm border-2 border-ink bg-paper p-8">
+      <div className="w-full max-w-md space-y-6">
+        <LocalPersonaBar personas={localPersonas} redirectTo="/" />
+        <div className="border-2 border-ink bg-paper p-8">
         <p className="font-mono text-xs uppercase tracking-widest text-ink/60">The Fable Club</p>
         <h1 className="mt-2 text-3xl font-semibold">CMS</h1>
         <p className="mt-3 text-sm text-ink/70">Sign in with the GitHub account that has been added as an admin.</p>
@@ -53,6 +58,7 @@ export default async function LoginPage({
             </button>
           </form>
         )}
+        </div>
       </div>
     </main>
   );

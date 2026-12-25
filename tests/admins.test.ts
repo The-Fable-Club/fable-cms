@@ -8,8 +8,8 @@ const list: AdminRow[] = [
 ];
 
 describe("parseNewAdmin", () => {
-  it("accepts all four levels", () => {
-    for (const r of ["member", "creator", "admin", "owner"]) expect(parseNewAdmin("ada", r)).toMatchObject({ ok: true, role: r });
+  it("accepts all five levels", () => {
+    for (const r of ["club_member", "member", "creator", "admin", "owner"]) expect(parseNewAdmin("ada", r)).toMatchObject({ ok: true, role: r });
   });
   it("normalises case, spaces and a leading @", () => {
     expect(parseNewAdmin("  @Sharann-Del ", "admin")).toEqual({ ok: true, username: "sharann-del", role: "admin" });
@@ -54,9 +54,10 @@ describe("canChangeRole", () => {
 
 describe("rolesAddableBy", () => {
   it("owners give any level, admins up to admin, others none", () => {
-    expect(rolesAddableBy("owner")).toEqual(["member", "creator", "admin", "owner"]);
-    expect(rolesAddableBy("admin")).toEqual(["member", "creator", "admin"]);
+    expect(rolesAddableBy("owner")).toEqual(["club_member", "member", "creator", "admin", "owner"]);
+    expect(rolesAddableBy("admin")).toEqual(["club_member", "member", "creator", "admin"]);
     expect(rolesAddableBy("creator")).toEqual([]);
     expect(rolesAddableBy("member")).toEqual([]);
+    expect(rolesAddableBy("club_member")).toEqual([]);
   });
 });

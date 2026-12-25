@@ -59,8 +59,10 @@ export const TASK_UPDATE_KINDS = [
   "released",
   "claimed",
   "assigned",
+  "opened_to_claim",
   "closed",
   "cancelled",
+  "reopened",
 ] as const;
 export type TaskUpdateKind = (typeof TASK_UPDATE_KINDS)[number];
 
@@ -73,11 +75,13 @@ export const TASK_UPDATE_LABEL: Record<TaskUpdateKind, string> = {
   released: "Self-released",
   claimed: "Claimed",
   assigned: "Assigned",
+  opened_to_claim: "Opened to claim",
   closed: "Approved & closed",
   cancelled: "Cancelled",
+  reopened: "Reopened",
 };
 
-export const REVIEW_DECISIONS = ["approve", "request_changes", "unassign", "cancel"] as const;
+export const REVIEW_DECISIONS = ["approve", "request_changes", "unassign", "cancel", "reopen"] as const;
 export type ReviewDecision = (typeof REVIEW_DECISIONS)[number];
 
 export const TASK_TABS = ["mine", "pool", "review", "buddy", "all", "history"] as const;
@@ -102,6 +106,13 @@ export type EventCoordinator = {
   assigned_at: string;
 };
 
+export type TaskInterestRow = {
+  id: number;
+  task_id: number;
+  github_username: string;
+  created_at: string;
+};
+
 export type TaskEventSummary = {
   id: number;
   slug: string;
@@ -116,6 +127,7 @@ export type TaskRow = {
   assignee: string | null;
   buddy: string | null;
   ever_assignees: string[];
+  is_claimable: boolean;
   event_id: number | null;
   status: TaskStatus;
   priority: TaskPriority;
@@ -143,7 +155,7 @@ export type TaskUpdateRow = {
 
 /** Operational identity for evaluating Task Manager rules (separate from CMS Role!). */
 export type TaskActor = {
-  username: string; // lowercase github_username
+  username: string;
   taskRole: TaskRole;
   department: Department | null;
   coordinatedEventIds: readonly number[];
@@ -167,13 +179,7 @@ export function isTaskPriority(v: string | null | undefined): v is TaskPriority 
 
 export const isHistoryStatus = (status: TaskStatus): boolean => status === "done" || status === "cancelled";
 export const isActiveStatus = (status: TaskStatus): boolean => !isHistoryStatus(status);
-export const isTaskImmutable = (status: TaskStatus): boolean => isHistoryStatus(status);
-
-export function profileLabel(p: Pick<TaskProfile, "github_username" | "display_name"> | null | undefined, fallback?: string | null): string {
-  if (!p) return fallback ? `@${fallback}` : "Unassigned";
-  const name = p.display_name?.trim();
-  return name ? `${name} (@${p.github_username})` : `@${p.github_username}`;
-}
+export const isTaskImmutable = (status: TaskStatus): boolean => status === "done";
 
 export function shortProfileName(profiles: ReadonlyMap<string, TaskProfile>, username: string | null | undefined): string {
   if (!username) return "Unassigned";
@@ -185,12 +191,10 @@ export function isCoordinatorFor(actor: TaskActor, eventId: number | null | unde
   return eventId !== null && eventId !== undefined && actor.coordinatedEventIds.includes(eventId);
 }
 
-/** Whether `actor` can create ANY tasks at all (Board, Lead, or coordinator of at least 1 event). */
 export function canCreateAnyTask(actor: TaskActor): boolean {
   return actor.taskRole === "board" || actor.taskRole === "lead" || actor.coordinatedEventIds.length > 0;
 }
 
-/** Whether `actor` has the "All Active" / "Review Queue" tabs. */
 export function hasOversightTabs(actor: TaskActor): boolean {
   return actor.taskRole === "board" || actor.taskRole === "lead" || actor.coordinatedEventIds.length > 0;
 }
@@ -209,7 +213,6 @@ export function canViewTask(actor: TaskActor, task: TaskRow): boolean {
     );
   }
 
-  // Active task: own assigned, club-wide open, or own-department open.
   if (task.assignee?.toLowerCase() === me) return true;
   if (task.assignee === null) {
     if (task.department === null) return true;
@@ -218,7 +221,6 @@ export function canViewTask(actor: TaskActor, task: TaskRow): boolean {
   return false;
 }
 
-/** Whether `actor` can create a task with the given `eventId`, `department`, and direct `assignee`. */
 export function canCreateTask(
   actor: TaskActor,
   input: { eventId: number | null; department: Department | null; assignee: string | null },
@@ -228,13 +230,12 @@ export function canCreateTask(
   if (isCoordinatorFor(actor, input.eventId)) return { ok: true };
 
   if (actor.taskRole === "lead") {
-    // Open (unassigned) tasks can target own dept, club-wide, OR another dept (cross-dept request).
     if (!input.assignee) return { ok: true };
     const target = input.assignee.toLowerCase();
     if (target === actor.username.toLowerCase()) return { ok: true };
     const targetProfile = profiles.get(target);
     if (!actor.department || !targetProfile || targetProfile.department !== actor.department) {
-      return { ok: false, message: "Dept leads can only assign tasks directly to themselves or members of their own department. Leave it open for another department to claim." };
+      return { ok: false, message: "Dept leads can only assign tasks directly to themselves or members of their own department. Leave it open for the target dept lead to triage." };
     }
     return { ok: true };
   }
@@ -242,20 +243,24 @@ export function canCreateTask(
   return { ok: false, message: "Only Board, Dept Leads, and Event Coordinators (for their event) can create tasks." };
 }
 
-/** Whether `actor` can manage (edit metadata, assign, review, close, un-assign, cancel) this task. */
+/** Whether `actor` can manage (edit metadata, assign, review, close, un-assign, cancel) an ACTIVE task. */
 export function canManageTask(
   actor: TaskActor,
   task: TaskRow,
   profiles: ReadonlyMap<string, TaskProfile>,
 ): boolean {
-  if (isTaskImmutable(task.status)) return false;
+  if (!isActiveStatus(task.status)) return false;
   if (actor.taskRole === "board") return true;
   if (isCoordinatorFor(actor, task.event_id)) return true;
 
   if (actor.taskRole === "lead") {
     const me = actor.username.toLowerCase();
+    // A dept lead cannot close/manage a task assigned to THEM by someone else (creator/Board must review & close it).
+    if (task.assignee?.toLowerCase() === me && task.created_by.toLowerCase() !== me) {
+      return false;
+    }
     if (task.created_by.toLowerCase() === me) return true;
-    if (actor.department && task.department === actor.department) return true;
+    if (actor.department && task.assignee === null && task.department === actor.department) return true;
     if (actor.department && task.assignee) {
       const assigneeDept = profiles.get(task.assignee.toLowerCase())?.department;
       if (assigneeDept === actor.department) return true;
@@ -264,7 +269,27 @@ export function canManageTask(
   return false;
 }
 
-/** Whether `actor` can assign `assignee` when updating an existing task. */
+/** Whether `actor` can reopen a `cancelled` task back to `open`. */
+export function canReopenTask(
+  actor: TaskActor,
+  task: TaskRow,
+  profiles: ReadonlyMap<string, TaskProfile>,
+): boolean {
+  if (task.status !== "cancelled") return false;
+  if (actor.taskRole === "board") return true;
+  if (isCoordinatorFor(actor, task.event_id)) return true;
+  const me = actor.username.toLowerCase();
+  if (task.created_by.toLowerCase() === me) return true;
+  if (task.completed_by?.toLowerCase() === me) return true;
+  if (actor.taskRole === "lead" && actor.department) {
+    if (task.department === actor.department) return true;
+    if (task.assignee && profiles.get(task.assignee.toLowerCase())?.department === actor.department) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function canAssignOnTask(
   actor: TaskActor,
   task: TaskRow,
@@ -283,14 +308,13 @@ export function canAssignOnTask(
   return { ok: false, message: "Dept leads can only assign tasks directly to themselves or members of their own department." };
 }
 
-/** Whether `actor` can set or change the task buddy on an existing task.
- * Anyone assigned a task by someone else (including a Dept Lead or Board member) cannot pick or
- * change their own buddy; the creator/assigner controls it. Self-assigned tasks are fine. */
+/** Anyone assigned a task by someone else cannot change their own buddy (unless event coordinator for that event). */
 export function canChangeBuddy(
   actor: TaskActor,
-  task: Pick<TaskRow, "assignee" | "created_by" | "status">,
+  task: Pick<TaskRow, "assignee" | "created_by" | "status" | "event_id">,
 ): boolean {
-  if (isTaskImmutable(task.status)) return false;
+  if (!isActiveStatus(task.status)) return false;
+  if (isCoordinatorFor(actor, task.event_id)) return true;
   const me = actor.username.toLowerCase();
   if (task.assignee?.toLowerCase() === me && task.created_by.toLowerCase() !== me) {
     return false;
@@ -298,31 +322,48 @@ export function canChangeBuddy(
   return true;
 }
 
-/** Whether `actor` can claim this open task (first-come, first-serve). */
-export function canClaimTask(actor: TaskActor, task: TaskRow): boolean {
-  if (task.status !== "open" || task.assignee !== null) return false;
+/** Eligible to view & click "Show interest" while an open dept task awaits Lead triage (`is_claimable = false`). */
+export function canShowInterest(actor: TaskActor, task: TaskRow): boolean {
+  if (task.status !== "open" || task.assignee !== null || task.is_claimable) return false;
   if (actor.taskRole === "board" || actor.taskRole === "lead") return true;
   if (isCoordinatorFor(actor, task.event_id)) return true;
   if (task.department === null) return true;
   return actor.department !== null && task.department === actor.department;
 }
 
-/** Whether `actor` can submit this task for PR-style review (`in_progress` -> `in_review`). */
+/** Eligible to open a dept-triaged open task so anyone in that dept can claim it. */
+export function canOpenToClaim(actor: TaskActor, task: TaskRow): boolean {
+  if (task.status !== "open" || task.assignee !== null || task.is_claimable) return false;
+  if (actor.taskRole === "board") return true;
+  if (isCoordinatorFor(actor, task.event_id)) return true;
+  return actor.taskRole === "lead" && actor.department !== null && task.department === actor.department;
+}
+
+/** Whether `actor` can claim this open task (first-come, first-serve — requires `is_claimable = true`). */
+export function canClaimTask(actor: TaskActor, task: TaskRow): boolean {
+  if (task.status !== "open" || task.assignee !== null || !task.is_claimable) return false;
+  if (actor.taskRole === "board" || actor.taskRole === "lead") return true;
+  if (isCoordinatorFor(actor, task.event_id)) return true;
+  if (task.department === null) return true;
+  return actor.department !== null && task.department === actor.department;
+}
+
 export function canSubmitForReview(actor: TaskActor, task: TaskRow): boolean {
   return task.status === "in_progress" && task.assignee?.toLowerCase() === actor.username.toLowerCase();
 }
 
-/** Whether `actor` can self-release this task back to open (`in_progress` -> `open`). */
 export function canReleaseTask(actor: TaskActor, task: TaskRow): boolean {
   return task.status === "in_progress" && task.assignee?.toLowerCase() === actor.username.toLowerCase();
 }
 
-/** Which review decisions `actor` can take on this task right now. */
 export function allowedReviewDecisions(
   actor: TaskActor,
   task: TaskRow,
   profiles: ReadonlyMap<string, TaskProfile>,
 ): ReviewDecision[] {
+  if (task.status === "cancelled") {
+    return canReopenTask(actor, task, profiles) ? ["reopen"] : [];
+  }
   if (!canManageTask(actor, task, profiles)) return [];
   if (task.status === "open") return ["cancel"];
   if (task.status === "in_progress") return ["approve", "unassign", "cancel"];
@@ -330,13 +371,12 @@ export function allowedReviewDecisions(
   return [];
 }
 
-/** Whether `actor` can add a short tracker note / follow-up to this task. */
 export function canAddTaskNote(
   actor: TaskActor,
   task: TaskRow,
   profiles: ReadonlyMap<string, TaskProfile>,
 ): boolean {
-  if (isTaskImmutable(task.status)) return false;
+  if (!isActiveStatus(task.status)) return false;
   const me = actor.username.toLowerCase();
   if (task.assignee?.toLowerCase() === me) return true;
   if (task.buddy?.toLowerCase() === me) return true;
@@ -344,7 +384,6 @@ export function canAddTaskNote(
   return false;
 }
 
-/** Members selectable as assignee in the New Task / Edit Task dropdown for `actor`. */
 export function assignableProfilesFor(
   actor: TaskActor,
   eventId: number | null,
@@ -361,7 +400,6 @@ export function assignableProfilesFor(
   return [];
 }
 
-/** Today in IST (YYYY-MM-DD), matching Events page. */
 export function todayIst(): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
 }
@@ -403,7 +441,7 @@ export type TaskFilters = {
   dept: Department | "club" | "all";
   status: TaskStatus | "all";
   eventId: number | "none" | "all";
-  person: string; // lowercase username filter (assignee or ever_assignee in history)
+  person: string;
   priority: TaskPriority | "all";
   overdue: boolean;
   q: string;
@@ -450,7 +488,13 @@ export function tasksForTab(
       rows = allVisible.filter((t) => isActiveStatus(t.status) && t.assignee?.toLowerCase() === me);
       break;
     case "pool":
-      rows = allVisible.filter((t) => canClaimTask(actor, t));
+      // Pool includes both Claimable open tasks AND Dept Triage open tasks where the user can Show Interest / Open to Claim.
+      rows = allVisible.filter(
+        (t) =>
+          t.status === "open" &&
+          t.assignee === null &&
+          (canClaimTask(actor, t) || canShowInterest(actor, t) || canOpenToClaim(actor, t)),
+      );
       break;
     case "review":
       rows = allVisible.filter((t) => t.status === "in_review" && canManageTask(actor, t, profiles));
@@ -470,7 +514,6 @@ export function tasksForTab(
       break;
   }
 
-  // Secondary filters
   rows = rows.filter((t) => {
     if (filters.dept === "club" && t.department !== null) return false;
     if (filters.dept !== "all" && filters.dept !== "club" && t.department !== filters.dept) return false;
@@ -546,6 +589,7 @@ export const taskFormSchema = z.object({
   event_id: optEventIdSchema,
   priority: z.enum(TASK_PRIORITIES),
   due_date: optDateSchema,
+  is_claimable: z.boolean().nullable().optional(),
 });
 
 export type ParsedTaskForm = {
@@ -557,9 +601,12 @@ export type ParsedTaskForm = {
   event_id: number | null;
   priority: TaskPriority;
   due_date: string | null;
+  is_claimable: boolean | null;
 };
 
 export function parseTaskForm(form: FormData): { ok: true; data: ParsedTaskForm } | { ok: false; errors: Record<string, string> } {
+  const claimRaw = form.get("is_claimable");
+  const is_claimable = claimRaw === "on" || claimRaw === "true" ? true : claimRaw === "false" ? false : null;
   const res = taskFormSchema.safeParse({
     title: String(form.get("title") ?? ""),
     description: String(form.get("description") ?? ""),
@@ -569,8 +616,9 @@ export function parseTaskForm(form: FormData): { ok: true; data: ParsedTaskForm 
     event_id: String(form.get("event_id") ?? ""),
     priority: String(form.get("priority") ?? "normal"),
     due_date: String(form.get("due_date") ?? ""),
+    is_claimable,
   });
-  if (res.success) return { ok: true, data: res.data as ParsedTaskForm };
+  if (res.success) return { ok: true, data: { ...res.data, is_claimable } as ParsedTaskForm };
   const errors: Record<string, string> = {};
   for (const issue of res.error.issues) {
     const key = String(issue.path[0] ?? "form");

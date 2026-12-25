@@ -12,6 +12,7 @@ type Props = {
   placeholder?: string;
   disabled?: boolean;
   exclude?: readonly string[];
+  resetOnPick?: boolean;
   onValueChange?: (username: string) => void;
 };
 
@@ -28,6 +29,7 @@ export function MemberSearchSelect({
   placeholder = "Search by name, @username, or department…",
   disabled = false,
   exclude = [],
+  resetOnPick = false,
   onValueChange,
 }: Props) {
   const inputId = useId();
@@ -87,7 +89,7 @@ export function MemberSearchSelect({
 
   function pick(next: string) {
     const clean = next.toLowerCase();
-    setValue(clean);
+    setValue(resetOnPick ? "" : clean);
     setOpen(false);
     setQuery("");
     onValueChange?.(clean);

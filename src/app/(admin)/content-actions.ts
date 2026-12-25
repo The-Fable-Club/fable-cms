@@ -3,10 +3,11 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireCan } from "@/lib/auth";
-import { canDeleteEvent, canSaveEvent } from "@/lib/roles";
+import { can, canDeleteEvent, canSaveEvent } from "@/lib/roles";
 import { parseEventForm, parseMemberForm } from "@/lib/forms";
 import { publicEnv } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
+import { MAX_EVENT_COORDINATORS } from "@/lib/tasks";
 import { getEventTaskCount } from "@/lib/tasks-db";
 import type { FormState } from "./form-state";
 
@@ -24,6 +25,14 @@ export async function saveEventAction(id: number | null, _prev: FormState, form:
   const parsed = parseEventForm(form, publicEnv().url);
   if (!parsed.ok) return { errors: parsed.errors, message: "Not saved: please fix the highlighted fields." };
 
+  const coordinators = [...new Set(form.getAll("coordinators").map((x) => String(x).trim().toLowerCase()).filter(Boolean))];
+  if (coordinators.length > MAX_EVENT_COORDINATORS) {
+    return {
+      errors: { coordinators: `An event can have at most ${MAX_EVENT_COORDINATORS} coordinators.` },
+      message: "Not saved: please fix the highlighted fields.",
+    };
+  }
+
   const supabase = await createClient();
   let existingDraft: boolean | null = null;
   if (id !== null) {
@@ -34,9 +43,53 @@ export async function saveEventAction(id: number | null, _prev: FormState, form:
   const allowed = canSaveEvent(admin.role, { existingDraft, newDraft: Boolean(parsed.row.draft) });
   if (!allowed.ok) return { errors: {}, message: allowed.message };
 
-  const { error } = id === null ? await supabase.from("events").insert(parsed.row) : await supabase.from("events").update(parsed.row).eq("id", id);
-  if (error) return friendly(error);
+  if (id === null) {
+    // Atomic RPC allows creator (drafts) and admin/owner to set initial 0-2 coordinators on creation only.
+    const { data: rpcRes, error: rpcErr } = await supabase.rpc("create_event_with_coordinators", {
+      p_row: parsed.row,
+      p_coordinators: coordinators,
+    });
+    if (rpcErr) return friendly(rpcErr);
+    const payload = rpcRes as { ok?: boolean; code?: string; message?: string } | null;
+    if (!payload?.ok) {
+      return friendly({ code: payload?.code, message: payload?.message || "Could not create event." });
+    }
+  } else {
+    const { error } = await supabase.from("events").update(parsed.row).eq("id", id);
+    if (error) return friendly(error);
+
+    // Only CMS admins/owners may modify coordinators on an already-existing event.
+    if (can(admin.role, "manage_event_coordinators")) {
+      const { data: curRows, error: curErr } = await supabase
+        .from("event_coordinators")
+        .select("github_username")
+        .eq("event_id", id);
+      if (curErr) return friendly(curErr);
+
+      const current = new Set((curRows ?? []).map((r) => String(r.github_username).toLowerCase()));
+      const desired = new Set(coordinators);
+      const toRemove = [...current].filter((u) => !desired.has(u));
+      const toAdd = [...desired].filter((u) => !current.has(u));
+
+      if (toRemove.length > 0) {
+        const { error: delErr } = await supabase
+          .from("event_coordinators")
+          .delete()
+          .eq("event_id", id)
+          .in("github_username", toRemove);
+        if (delErr) return friendly(delErr);
+      }
+      if (toAdd.length > 0) {
+        const { error: insErr } = await supabase
+          .from("event_coordinators")
+          .insert(toAdd.map((u) => ({ event_id: id, github_username: u, assigned_by: admin.username })));
+        if (insErr) return friendly(insErr);
+      }
+    }
+  }
+
   revalidatePath("/events");
+  if (id !== null) revalidatePath(`/events/${id}`);
   revalidatePath("/");
   redirect("/events?saved=1");
 }
@@ -65,7 +118,6 @@ export async function deleteEventAction(id: number, _prev: FormState, form: Form
   );
   if (!check.ok) return { errors: {}, message: check.message };
 
-  // .select() so a delete the database quietly refused (row level security) is noticed
   const { data: gone, error } = await supabase.from("events").delete().eq("id", id).select("id");
   if (error) return friendly(error);
   if (!gone?.length) return { errors: {}, message: "Not deleted: the database refused (you may not have permission)." };
