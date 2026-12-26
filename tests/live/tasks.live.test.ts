@@ -331,6 +331,38 @@ describe.skipIf(!HAS_DB)("task manager database rules (0023)", () => {
     expect((await as("webLead", `select public.review_task($1, 'reopen', 'Back on') r`, [cancelTask])).rows[0].r.ok).toBe(true);
   });
 
+  it("refuses strangers to a task when a NULL column makes the check unknown, and survives removed people", async () => {
+    const tid = Number((await as("board", `select public.create_task('Ops Triage', '', 'Operations', null, null, null, 'normal', null, null) r`)).rows[0].r.task.id);
+    expect((await as("webMem", `select public.add_task_note($1, 'sneaky', null) r`, [tid])).rows[0].r.ok).toBe(false);
+    const clubWide = Number((await as("board", `select public.create_task('Club Triage', '', null, null, null, null, 'normal', null, null) r`)).rows[0].r.task.id);
+    await client.query(`update public.tasks set is_claimable = false where id = $1`, [clubWide]);
+    expect((await as("webLead", `select public.open_task_for_claiming($1) r`, [clubWide])).rows[0].r.ok).toBe(false);
+    expect((await as("webMem", `select public.toggle_task_interest($1) r`, [clubWide])).rows[0].r.ok).toBe(false);
+
+    // moving a triage task drops the old department's interest
+    expect((await as("opsMem", `select public.toggle_task_interest($1) r`, [tid])).rows[0].r.ok).toBe(true);
+    expect((await as("board", `select public.update_task_details($1, 'Ops Triage', '', 'Web Development', null, null, null, 'normal', null) r`, [tid])).rows[0].r.ok).toBe(true);
+    expect((await as("board", `select 1 from public.task_interests where task_id = $1`, [tid])).count).toBe(0);
+
+    // a buddy who has since left the CMS does not block editing the task
+    await client.query(`update public.tasks set buddy = 'zz-gone' where id = $1`, [tid]);
+    expect((await as("board", `select public.update_task_details($1, 'Renamed', '', 'Web Development', 'zz-t-web-mem', 'zz-gone', null, 'normal', null) r`, [tid])).rows[0].r.ok).toBe(true);
+  });
+
+  it("changes an existing event's coordinators all at once, under the caller's rights", async () => {
+    const set = (who: Who, names: string[]) => as(who, `select public.set_event_coordinators($1, $2::text[])`, [evId, names]);
+    const list = async () =>
+      (await client.query(`select github_username from public.event_coordinators where event_id = $1 order by 1`, [evId])).rows.map((r) => r.github_username);
+    expect((await set("cmsAdminMember", ["zz-t-web-mem", "zz-t-ops-mem"])).ok).toBe(true);
+    expect(await list()).toEqual(["zz-t-ops-mem", "zz-t-web-mem"]);
+    expect((await set("cmsAdminMember", ["zz-t-web-mem", "zz-nobody"])).ok).toBe(false);
+    expect(await list()).toEqual(["zz-t-ops-mem", "zz-t-web-mem"]);
+    expect((await set("cmsCreator", ["zz-t-web-mem"])).ok).toBe(true); // RLS: deletes and inserts nothing
+    expect(await list()).toEqual(["zz-t-ops-mem", "zz-t-web-mem"]);
+    expect((await set("cmsAdminMember", ["zz-t-coord-mem"])).ok).toBe(true);
+    expect(await list()).toEqual(["zz-t-coord-mem"]);
+  });
+
   it("handles concurrent claim_task race cleanly (exactly one winner)", async () => {
     if (!isLoopback(RAW_DB!)) return;
     const c1 = makeClient();

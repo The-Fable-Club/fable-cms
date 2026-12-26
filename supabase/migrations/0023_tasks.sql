@@ -30,7 +30,7 @@ create table if not exists public.task_profiles (
 );
 
 create or replace function public.task_profiles_stamp() returns trigger
-language plpgsql security definer set search_path = public, auth as $$
+language plpgsql security definer set search_path = '' as $$
 declare
   v_real_role text;
 begin
@@ -72,7 +72,7 @@ create trigger t_task_profiles_stamp
   for each row execute function public.task_profiles_stamp();
 
 create or replace function public.sync_admin_to_task_profile() returns trigger
-language plpgsql security definer set search_path = public as $$
+language plpgsql security definer set search_path = '' as $$
 begin
   insert into public.task_profiles (github_username, cms_role, updated_by)
   values (lower(new.github_username), new.role, coalesce(new.added_by, 'system'))
@@ -117,7 +117,8 @@ select
   a.github_username,
   coalesce(v.display_name, ''),
   a.role,
-  v.department,
+  -- Board needs a CMS admin or owner; anyone else is left unassigned instead of failing the migration
+  case when v.department = 'Board' and a.role not in ('admin', 'owner') then null else v.department end,
   'migration-0023'
 from public.admins a
 left join (
@@ -154,7 +155,7 @@ create table if not exists public.event_coordinators (
 );
 
 create or replace function public.guard_event_coordinators() returns trigger
-language plpgsql security definer set search_path = public, auth as $$
+language plpgsql security definer set search_path = '' as $$
 begin
   perform pg_advisory_xact_lock(hashtext('event_coordinators:' || new.event_id::text));
   new.github_username := lower(new.github_username);
@@ -183,7 +184,7 @@ create or replace function public.create_event_with_coordinators(
   p_row          jsonb,
   p_coordinators text[] default '{}'
 ) returns jsonb
-language plpgsql security definer set search_path = public, auth as $$
+language plpgsql security definer set search_path = '' as $$
 declare
   v_rank   int := public.role_rank();
   v_me     text := coalesce(public.current_github_username(), 'unknown');
@@ -270,6 +271,22 @@ end $$;
 revoke all on function public.create_event_with_coordinators(jsonb, text[]) from public, anon;
 grant execute on function public.create_event_with_coordinators(jsonb, text[]) to authenticated;
 
+-- Replace an existing event's coordinators in one transaction. Runs with the caller's rights, so RLS applies.
+create or replace function public.set_event_coordinators(p_event_id bigint, p_coordinators text[]) returns void
+language plpgsql security invoker set search_path = '' as $$
+begin
+  delete from public.event_coordinators
+   where event_id = p_event_id and not (github_username = any(coalesce(p_coordinators, '{}')));
+  insert into public.event_coordinators (event_id, github_username, assigned_by)
+  select p_event_id, x, coalesce(public.current_github_username(), 'unknown')
+    from unnest(coalesce(p_coordinators, '{}')) as x
+   where not exists (
+     select 1 from public.event_coordinators c where c.event_id = p_event_id and c.github_username = x
+   );
+end $$;
+revoke all on function public.set_event_coordinators(bigint, text[]) from public, anon;
+grant execute on function public.set_event_coordinators(bigint, text[]) to authenticated;
+
 -- ============================================================ 3. tasks
 create table if not exists public.tasks (
   id                  bigint generated always as identity primary key,
@@ -322,7 +339,7 @@ create index if not exists tasks_active_due_idx on public.tasks (due_date) where
 create index if not exists tasks_ever_assignees_gin_idx on public.tasks using gin (ever_assignees);
 
 create or replace function public.guard_tasks_mutation() returns trigger
-language plpgsql security definer set search_path = public as $$
+language plpgsql security definer set search_path = '' as $$
 declare
   v_merged text[];
 begin
@@ -437,7 +454,7 @@ create table if not exists public.task_updates (
 create index if not exists task_updates_task_idx on public.task_updates (task_id, id);
 
 create or replace function public.guard_task_updates_insert() returns trigger
-language plpgsql security definer set search_path = public, auth as $$
+language plpgsql security definer set search_path = '' as $$
 declare
   v_status text;
 begin
@@ -466,7 +483,7 @@ create trigger t_task_updates_guard
 
 -- ============================================================ 5. helper functions
 create or replace function public.task_role_for(p_cms_role text, p_dept text) returns text
-language sql immutable set search_path = public as $$
+language sql immutable set search_path = '' as $$
   select case
     when p_cms_role in ('admin', 'owner') and p_dept = 'Board' then 'board'
     when p_cms_role in ('admin', 'owner') and p_dept is not null then 'lead'
@@ -477,7 +494,7 @@ revoke all on function public.task_role_for(text, text) from public, anon;
 grant execute on function public.task_role_for(text, text) to authenticated;
 
 create or replace function public.my_task_role() returns text
-language sql stable security definer set search_path = public, auth as $$
+language sql stable security definer set search_path = '' as $$
   select case
     when public.role_rank() < 1 then null
     else coalesce(
@@ -495,7 +512,7 @@ revoke all on function public.my_task_role() from public, anon;
 grant execute on function public.my_task_role() to authenticated;
 
 create or replace function public.my_task_department() returns text
-language sql stable security definer set search_path = public, auth as $$
+language sql stable security definer set search_path = '' as $$
   select case
     when public.role_rank() < 1 then null
     else (
@@ -509,7 +526,7 @@ revoke all on function public.my_task_department() from public, anon;
 grant execute on function public.my_task_department() to authenticated;
 
 create or replace function public.is_event_coordinator(p_event_id bigint) returns boolean
-language sql stable security definer set search_path = public, auth as $$
+language sql stable security definer set search_path = '' as $$
   select coalesce((
     public.role_rank() >= 1
     and p_event_id is not null
@@ -524,7 +541,7 @@ revoke all on function public.is_event_coordinator(bigint) from public, anon;
 grant execute on function public.is_event_coordinator(bigint) to authenticated;
 
 create or replace function public.can_manage_task_row(p_task public.tasks) returns boolean
-language sql stable security definer set search_path = public, auth as $$
+language sql stable security definer set search_path = '' as $$
   select coalesce((
     public.role_rank() >= 1
     and p_task.status in ('open', 'in_progress', 'in_review')
@@ -563,7 +580,7 @@ revoke all on function public.can_manage_task_row(public.tasks) from public, ano
 grant execute on function public.can_manage_task_row(public.tasks) to authenticated;
 
 create or replace function public.can_reopen_task_row(p_task public.tasks) returns boolean
-language sql stable security definer set search_path = public, auth as $$
+language sql stable security definer set search_path = '' as $$
   select coalesce((
     public.role_rank() >= 1
     and p_task.status = 'cancelled'
@@ -594,7 +611,7 @@ revoke all on function public.can_reopen_task_row(public.tasks) from public, ano
 grant execute on function public.can_reopen_task_row(public.tasks) to authenticated;
 
 create or replace function public.event_task_count(p_event_id bigint) returns int
-language sql stable security definer set search_path = public, auth as $$
+language sql stable security definer set search_path = '' as $$
   select case
     when public.role_rank() < 2 then 0
     else (select count(*)::int from public.tasks where event_id = p_event_id)
@@ -604,7 +621,7 @@ revoke all on function public.event_task_count(bigint) from public, anon;
 grant execute on function public.event_task_count(bigint) to authenticated;
 
 create or replace function public.can_view_task_row(p_task public.tasks) returns boolean
-language sql stable security definer set search_path = public, auth as $$
+language sql stable security definer set search_path = '' as $$
   select coalesce((
     public.role_rank() >= 1
     and (
@@ -652,7 +669,7 @@ returns table (
   date_month      text,
   date_text       text
 )
-language sql stable security definer set search_path = public, auth as $$
+language sql stable security definer set search_path = '' as $$
   select e.id, e.slug, e.title, e.draft, e.status_override, e.date_mode, e.start_date, e.end_date, e.date_month, e.date_text
   from public.events e
   where public.role_rank() >= 1
@@ -674,7 +691,7 @@ create or replace function public.create_task(
   p_due_date     date default null,
   p_is_claimable boolean default null
 ) returns jsonb
-language plpgsql security definer set search_path = public, auth as $$
+language plpgsql security definer set search_path = '' as $$
 declare
   v_me          text := public.current_github_username();
   v_role        text := public.my_task_role();
@@ -789,7 +806,7 @@ create or replace function public.update_task_details(
   p_priority    text default 'normal',
   p_due_date    date default null
 ) returns jsonb
-language plpgsql security definer set search_path = public, auth as $$
+language plpgsql security definer set search_path = '' as $$
 declare
   v_me            text := public.current_github_username();
   v_role          text := public.my_task_role();
@@ -797,6 +814,7 @@ declare
   v_task          public.tasks%rowtype;
   v_prev_assignee   text;
   v_prev_buddy      text;
+  v_prev_department text;
   v_assignee        text := nullif(lower(btrim(coalesce(p_assignee, ''))), '');
   v_buddy           text := nullif(lower(btrim(coalesce(p_buddy, ''))), '');
   v_department      text := nullif(btrim(coalesce(p_department, '')), '');
@@ -840,10 +858,10 @@ begin
     return jsonb_build_object('ok', false, 'message', 'Selected event does not exist.');
   end if;
 
-  if v_assignee is not null and not exists (select 1 from public.task_profiles where github_username = v_assignee) then
+  if v_assignee is not null and v_assignee is distinct from v_task.assignee and not exists (select 1 from public.task_profiles where github_username = v_assignee) then
     return jsonb_build_object('ok', false, 'message', 'Selected assignee is not in the CMS roster.');
   end if;
-  if v_buddy is not null and not exists (select 1 from public.task_profiles where github_username = v_buddy) then
+  if v_buddy is not null and v_buddy is distinct from v_task.buddy and not exists (select 1 from public.task_profiles where github_username = v_buddy) then
     return jsonb_build_object('ok', false, 'message', 'Selected task buddy is not in the CMS roster.');
   end if;
 
@@ -867,6 +885,7 @@ begin
 
   v_prev_assignee := v_task.assignee;
   v_prev_buddy := v_task.buddy;
+  v_prev_department := v_task.department;
 
   v_actual_assignee := v_assignee;
   v_next_suggested := null;
@@ -928,6 +947,10 @@ begin
   where id = p_task_id
   returning * into v_task;
 
+  if v_department is distinct from v_prev_department then
+    delete from public.task_interests where task_id = p_task_id and kind = 'assignee';
+  end if;
+
   if v_buddy is not null and v_buddy is distinct from v_prev_buddy then
     delete from public.task_interests where task_id = p_task_id and kind = 'buddy';
   end if;
@@ -951,7 +974,7 @@ create or replace function public.assign_task_buddy(
   p_task_id bigint,
   p_buddy   text default null
 ) returns jsonb
-language plpgsql security definer set search_path = public, auth as $$
+language plpgsql security definer set search_path = '' as $$
 declare
   v_me         text := public.current_github_username();
   v_task       public.tasks%rowtype;
@@ -979,7 +1002,7 @@ begin
     return jsonb_build_object('ok', false, 'message', 'You cannot choose or change the task buddy on a task assigned to you by someone else.');
   end if;
 
-  if v_buddy is not null and not exists (select 1 from public.task_profiles where github_username = v_buddy) then
+  if v_buddy is not null and v_buddy is distinct from v_task.buddy and not exists (select 1 from public.task_profiles where github_username = v_buddy) then
     return jsonb_build_object('ok', false, 'message', 'Selected task buddy is not in the CMS roster.');
   end if;
 
@@ -999,7 +1022,7 @@ revoke all on function public.assign_task_buddy(bigint, text) from public, anon;
 grant execute on function public.assign_task_buddy(bigint, text) to authenticated;
 
 create or replace function public.toggle_task_interest(p_task_id bigint) returns jsonb
-language plpgsql security definer set search_path = public, auth as $$
+language plpgsql security definer set search_path = '' as $$
 declare
   v_me       text := public.current_github_username();
   v_role     text := public.my_task_role();
@@ -1018,7 +1041,7 @@ begin
   if v_task.status <> 'open' or v_task.assignee is not null or v_task.is_claimable or v_task.department is null then
     return jsonb_build_object('ok', false, 'message', 'Interest can only be toggled on open department tasks awaiting triage.');
   end if;
-  if v_role <> 'member' or v_dept is null or v_task.department <> v_dept then
+  if v_role <> 'member' or v_dept is null or v_task.department is distinct from v_dept then
     return jsonb_build_object('ok', false, 'message', 'Only members of that department can show interest while awaiting triage.');
   end if;
 
@@ -1035,7 +1058,7 @@ revoke all on function public.toggle_task_interest(bigint) from public, anon;
 grant execute on function public.toggle_task_interest(bigint) to authenticated;
 
 create or replace function public.toggle_buddy_interest(p_task_id bigint) returns jsonb
-language plpgsql security definer set search_path = public, auth as $$
+language plpgsql security definer set search_path = '' as $$
 declare
   v_me       text := public.current_github_username();
   v_task     public.tasks%rowtype;
@@ -1072,7 +1095,7 @@ revoke all on function public.toggle_buddy_interest(bigint) from public, anon;
 grant execute on function public.toggle_buddy_interest(bigint) to authenticated;
 
 create or replace function public.open_task_for_claiming(p_task_id bigint) returns jsonb
-language plpgsql security definer set search_path = public, auth as $$
+language plpgsql security definer set search_path = '' as $$
 declare
   v_me   text := public.current_github_username();
   v_role text := public.my_task_role();
@@ -1094,9 +1117,10 @@ begin
     return jsonb_build_object('ok', true, 'message', 'Already open for claiming.', 'task', to_jsonb(v_task));
   end if;
 
-  if not (
+  if not coalesce(
     (v_task.event_id is not null and public.is_event_coordinator(v_task.event_id))
-    or (v_role = 'lead' and v_dept is not null and v_task.department = v_dept)
+    or (v_role = 'lead' and v_dept is not null and v_task.department = v_dept),
+    false
   ) then
     return jsonb_build_object('ok', false, 'message', 'Only that department''s lead or the event coordinator can open this task to claim.');
   end if;
@@ -1111,7 +1135,7 @@ revoke all on function public.open_task_for_claiming(bigint) from public, anon;
 grant execute on function public.open_task_for_claiming(bigint) to authenticated;
 
 create or replace function public.claim_task(p_task_id bigint) returns jsonb
-language plpgsql security definer set search_path = public, auth as $$
+language plpgsql security definer set search_path = '' as $$
 declare
   v_me   text := public.current_github_username();
   v_role text := public.my_task_role();
@@ -1151,7 +1175,7 @@ revoke all on function public.claim_task(bigint) from public, anon;
 grant execute on function public.claim_task(bigint) to authenticated;
 
 create or replace function public.release_task(p_task_id bigint, p_note text) returns jsonb
-language plpgsql security definer set search_path = public, auth as $$
+language plpgsql security definer set search_path = '' as $$
 declare
   v_me   text := public.current_github_username();
   v_note text := btrim(coalesce(p_note, ''));
@@ -1194,7 +1218,7 @@ create or replace function public.submit_task_for_review(
   p_note    text,
   p_url     text default null
 ) returns jsonb
-language plpgsql security definer set search_path = public, auth as $$
+language plpgsql security definer set search_path = '' as $$
 declare
   v_me   text := public.current_github_username();
   v_note text := btrim(coalesce(p_note, ''));
@@ -1238,7 +1262,7 @@ create or replace function public.review_task(
   p_decision text,
   p_note     text default ''
 ) returns jsonb
-language plpgsql security definer set search_path = public, auth as $$
+language plpgsql security definer set search_path = '' as $$
 declare
   v_me   text := public.current_github_username();
   v_note text := btrim(coalesce(p_note, ''));
@@ -1363,7 +1387,7 @@ create or replace function public.add_task_note(
   p_body    text,
   p_link    text default null
 ) returns jsonb
-language plpgsql security definer set search_path = public, auth as $$
+language plpgsql security definer set search_path = '' as $$
 declare
   v_me   text := public.current_github_username();
   v_body text := btrim(coalesce(p_body, ''));
@@ -1389,10 +1413,11 @@ begin
   if v_task.status in ('done', 'cancelled') then
     return jsonb_build_object('ok', false, 'message', 'Completed or cancelled tasks cannot receive notes.');
   end if;
-  if not (
+  if not coalesce(
     v_task.assignee = v_me
     or v_task.buddy = v_me
-    or public.can_manage_task_row(v_task)
+    or public.can_manage_task_row(v_task),
+    false
   ) then
     return jsonb_build_object('ok', false, 'message', 'You cannot comment on this task.');
   end if;
