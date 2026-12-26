@@ -91,11 +91,12 @@ const server = createServer(async (req, res) => {
         `select a.github_username as username,
                 coalesce(nullif(tp.display_name, ''), '@' || a.github_username) as "displayName",
                 a.role as "cmsRole",
-                coalesce(tp.task_role, 'member') as "taskRole",
+                public.task_role_for(a.role, tp.department) as "taskRole",
                 tp.department
          from public.admins a
          left join public.task_profiles tp on tp.github_username = a.github_username
-         order by case a.role when 'owner' then 1 when 'admin' then 2 when 'creator' then 3 when 'member' then 4 else 5 end, a.github_username`,
+         order by case a.role when 'owner' then 1 when 'admin' then 2 when 'creator' then 3 when 'member' then 4 else 5 end,
+                  coalesce(nullif(tp.display_name, ''), a.github_username)`,
       );
       return sendJson(res, 200, r.rows);
     }

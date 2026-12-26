@@ -8,7 +8,7 @@
 //   node scripts/local-pg.mjs reset
 //   node scripts/local-pg.mjs stop                   # remove local DB & PostgREST containers
 
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -149,18 +149,19 @@ language sql as $$ select 0::bigint $$;
 `;
 
 // Extra local test personas (added only if not already present in the restored backup).
+// Under the unified model: (admin | owner) + Board = Board, (admin | owner) + dept = Dept Lead, creator/member = Member.
 const EXTRA_TEST_PERSONAS = [
-  { username: "zz-creator", cmsRole: "creator", displayName: "Test Creator", taskRole: "member", department: "Creative & Communications" },
-  { username: "zz-web-lead", cmsRole: "member", displayName: "Test Web Lead", taskRole: "lead", department: "Web Development" },
-  { username: "zz-ops-lead", cmsRole: "member", displayName: "Test Ops Lead", taskRole: "lead", department: "Operations" },
-  { username: "zz-web-mem", cmsRole: "club_member", displayName: "Test Web Club Member", taskRole: "member", department: "Web Development" },
-  { username: "zz-ops-mem", cmsRole: "club_member", displayName: "Test Ops Club Member", taskRole: "member", department: "Operations" },
+  { username: "zz-creator", cmsRole: "creator", displayName: "Test Creator", department: "Creative & Communications" },
+  { username: "zz-web-lead", cmsRole: "admin", displayName: "Test Web Lead", department: "Web Development" },
+  { username: "zz-ops-lead", cmsRole: "admin", displayName: "Test Ops Lead", department: "Operations" },
+  { username: "zz-web-mem", cmsRole: "member", displayName: "Test Web Member", department: "Web Development" },
+  { username: "zz-ops-mem", cmsRole: "member", displayName: "Test Ops Member", department: "Operations" },
 ];
 
-// Deterministic UUID v4-shaped IDs from username so sessions survive local resets.
+// Deterministic UUID v4-shaped IDs from username (SHA-256) so sessions stay collision-free across resets.
 function deterministicUid(username) {
-  const hex = Buffer.from(username).toString("hex").padEnd(20, "0").slice(0, 12);
-  return `00000000-0000-4000-8000-${hex}`;
+  const h = createHash("sha256").update(username).digest("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
 function docker(args, opts = {}) {
@@ -283,6 +284,7 @@ async function applyMigrationsAndClone(backupPath) {
   try {
     await client.query("drop schema if exists public cascade; create schema public;");
     await client.query(SUPABASE_STUB_SQL);
+    await client.query("truncate auth.users cascade;");
 
     const files = readdirSync(MIGRATIONS_DIR)
       .filter((f) => /^\d{4}_.+\.sql$/.test(f))
@@ -333,15 +335,19 @@ async function applyMigrationsAndClone(backupPath) {
         );
       }
 
-      // Ensure task_profiles exists for every restored admin
-      await client.query(
-        `insert into public.task_profiles (github_username, task_role, updated_by)
-         select a.github_username,
-                case when a.github_username in ('sharann-del', 'dhritivaz', 'haise-727') then 'board' else 'member' end,
-                'local-clone'
-         from public.admins a
-         on conflict (github_username) do nothing`,
-      );
+      // Re-run the 0023_tasks.sql backfill after restoring production `admins` so real names/depts match prod migration order
+      const sql0023 = readFileSync(resolve(MIGRATIONS_DIR, "0023_tasks.sql"), "utf8");
+      const m = sql0023.match(/-- BACKFILL_START([\s\S]*?)-- BACKFILL_END/);
+      if (m) {
+        await client.query(m[1]);
+      } else {
+        await client.query(
+          `insert into public.task_profiles (github_username, cms_role, updated_by)
+           select a.github_username, a.role, 'local-clone'
+           from public.admins a
+           on conflict (github_username) do nothing`,
+        );
+      }
       console.log(`cloned backup: ${backupPath}`);
     }
 
@@ -350,16 +356,15 @@ async function applyMigrationsAndClone(backupPath) {
       await client.query(
         `insert into public.admins (github_username, role, added_by)
          values ($1, $2, 'local-seed')
-         on conflict (github_username) do nothing`,
+         on conflict (github_username) do update set role = excluded.role`,
         [p.username, p.cmsRole],
       );
       await client.query(
         `update public.task_profiles
          set display_name = case when display_name = '' then $2 else display_name end,
-             task_role = $3,
-             department = $4
-         where github_username = $1 and updated_by in ('system', 'migration-0023', 'local-clone')`,
-        [p.username, p.displayName, p.taskRole, p.department],
+             department = $3
+         where github_username = $1 and updated_by in ('system', 'migration-0023', 'local-clone', 'local-seed')`,
+        [p.username, p.displayName, p.department],
       );
     }
 
