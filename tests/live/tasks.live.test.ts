@@ -1,5 +1,5 @@
 // LIVE (local Docker Postgres OR staging): proves migration 0023 enforces all Task Manager
-// rules, club_member PII isolation, creator new-event coordinator rule, dept triage (Show Interest),
+// rules, Board/Lead escalation guards, creator new-event coordinator rule, dept triage (Show Interest),
 // Dept Lead self-close lock, Event Coordinator full scope, cancelled reopen rules, and immutability.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import pg from "pg";
@@ -79,19 +79,19 @@ beforeAll(async () => {
   await client.connect();
   await client.query("begin");
 
-  const seedUsers: [string, string, "club_member" | "member" | "creator" | "admin" | "owner", "member" | "lead" | "board", string | null][] = [
-    [U.board, "zz-t-board", "club_member", "board", null], // CMS club_member + club board proves strict separation!
-    [U.webLead, "zz-t-web-lead", "creator", "lead", "Web Development"],
-    [U.opsLead, "zz-t-ops-lead", "creator", "lead", "Operations"],
-    [U.webMem, "zz-t-web-mem", "club_member", "member", "Web Development"],
-    [U.webMem2, "zz-t-web-mem-2", "club_member", "member", "Web Development"],
-    [U.opsMem, "zz-t-ops-mem", "club_member", "member", "Operations"],
-    [U.coordMem, "zz-t-coord-mem", "club_member", "member", "Creative & Communications"],
-    [U.cmsAdminMember, "zz-t-cms-admin", "admin", "member", "Finance"],
-    [U.cmsCreator, "zz-t-cms-creator", "creator", "member", "Finance"],
+  const seedUsers: [string, string, "member" | "creator" | "admin" | "owner", string | null][] = [
+    [U.board, "zz-t-board", "owner", "Board"],
+    [U.webLead, "zz-t-web-lead", "owner", "Web Development"], // owner + dept = Dept Lead (NOT Board)!
+    [U.opsLead, "zz-t-ops-lead", "admin", "Operations"],
+    [U.webMem, "zz-t-web-mem", "member", "Web Development"],
+    [U.webMem2, "zz-t-web-mem-2", "member", "Web Development"],
+    [U.opsMem, "zz-t-ops-mem", "member", "Operations"],
+    [U.coordMem, "zz-t-coord-mem", "member", "Creative & Communications"],
+    [U.cmsAdminMember, "zz-t-cms-admin", "admin", null], // unassigned dept -> acts as Member in Tasks!
+    [U.cmsCreator, "zz-t-cms-creator", "creator", "Finance"],
   ];
 
-  for (const [id, name, cmsRole, taskRole, dept] of seedUsers) {
+  for (const [id, name, cmsRole, dept] of seedUsers) {
     await client.query(
       `insert into auth.users (id, instance_id, aud, role, email) values ($1, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', $2)`,
       [id, `${name}@example.com`],
@@ -101,7 +101,7 @@ beforeAll(async () => {
       [id, name, JSON.stringify({ user_name: name, sub: name })],
     );
     await client.query(`insert into public.admins (github_username, role, added_by) values ($1, $2, 'live-test')`, [name, cmsRole]);
-    await client.query(`update public.task_profiles set task_role = $2, department = $3, display_name = $4 where github_username = $1`, [name, taskRole, dept, name]);
+    await client.query(`update public.task_profiles set department = $2, display_name = $3 where github_username = $1`, [name, dept, name]);
   }
 
   evId = (
@@ -127,17 +127,45 @@ afterAll(async () => {
 });
 
 describe.skipIf(!HAS_DB)("task manager database rules (0023)", () => {
-  it("keeps club_member out of sign-up PII, events, members, and admins while allowing tasks", async () => {
-    // webMem has cmsRole = 'club_member': role_rank() = 0, cms_rank() = 1
-    expect((await as("webMem", `select public.role_rank() r, public.cms_rank() c`)).rows[0]).toEqual({ r: 0, c: 1 });
-    expect((await as("webMem", `select 1 from public.applications`)).count).toBe(0);
-    expect((await as("webMem", `select 1 from public.registrations`)).count).toBe(0);
-    expect((await as("webMem", `select 1 from public.event_questions`)).count).toBe(0);
+  it("enforces role_rank, protects Board from non-owner escalation, and isolates members from events/admins", async () => {
+    // webMem has cmsRole = 'member': role_rank() = 1 (existing CMS rules preserved)
+    expect((await as("webMem", `select public.role_rank() r`)).rows[0]).toEqual({ r: 1 });
     expect((await as("webMem", `select 1 from public.events`)).count).toBe(0);
     expect((await as("webMem", `select 1 from public.members`)).count).toBe(0);
     expect((await as("webMem", `select 1 from public.admins`)).count).toBe(0);
-    // CMS admin can add a club_member via 0021 policy
-    expect((await as("cmsAdminMember", `insert into public.admins (github_username, role, added_by) values ('zz-new-club-mem', 'club_member', 'zz-t-cms-admin')`)).ok).toBe(true);
+    // Derived task roles match (cms_role, department): owner + dept = lead, Board only if dept = 'Board'
+    expect((await as("board", `select public.my_task_role() r`)).rows[0].r).toBe("board");
+    expect((await as("webLead", `select public.my_task_role() r`)).rows[0].r).toBe("lead");
+    expect((await as("opsLead", `select public.my_task_role() r`)).rows[0].r).toBe("lead");
+    expect((await as("cmsAdminMember", `select public.my_task_role() r`)).rows[0].r).toBe("member");
+    expect((await as("cmsCreator", `select public.my_task_role() r`)).rows[0].r).toBe("member");
+    // Web Lead picking Operations + Ops member creates task IN OPERATIONS TRIAGE with suggested_assignee (NOT direct assign!),
+    // Ops Lead CAN approve/assign them or open to claim (which clears suggested_assignee); Web Lead cannot force-approve own suggestion!
+    const crossSug = await as("webLead", `select public.create_task('Cross Dept Suggested', '', 'Operations', 'zz-t-ops-mem', null, null, 'normal', null, null) r`);
+    expect(crossSug.rows[0].r.ok).toBe(true);
+    expect(crossSug.rows[0].r.task.status).toBe("open");
+    expect(crossSug.rows[0].r.task.assignee).toBeNull();
+    expect(crossSug.rows[0].r.task.suggested_assignee).toBe("zz-t-ops-mem");
+    expect(crossSug.rows[0].r.task.is_claimable).toBe(false);
+    const crossSugId = Number(crossSug.rows[0].r.task.id);
+    // Web Lead trying to convert suggestion to direct assign stays in open triage:
+    const stillTriage = await as("webLead", `select public.update_task_details($1, 'Cross Dept Suggested', '', 'Operations', 'zz-t-ops-mem', null, null, 'normal', null) r`, [crossSugId]);
+    expect(stillTriage.rows[0].r.task.status).toBe("open");
+    expect(stillTriage.rows[0].r.task.assignee).toBeNull();
+    expect(stillTriage.rows[0].r.task.suggested_assignee).toBe("zz-t-ops-mem");
+    // Ops Lead approves suggested assignee -> moves to in_progress & clears suggested_assignee:
+    const opsApproved = await as("opsLead", `select public.update_task_details($1, 'Cross Dept Suggested', '', 'Operations', 'zz-t-ops-mem', null, null, 'normal', null) r`, [crossSugId]);
+    expect(opsApproved.rows[0].r.ok).toBe(true);
+    expect(opsApproved.rows[0].r.task.status).toBe("in_progress");
+    expect(opsApproved.rows[0].r.task.assignee).toBe("zz-t-ops-mem");
+    expect(opsApproved.rows[0].r.task.suggested_assignee).toBeNull();
+    expect((await as("webLead", `select public.create_task('Mismatch Dept', '', 'Operations', 'zz-t-web-mem', null, null, 'normal', null, null) r`)).rows[0].r.ok).toBe(false);
+    expect((await as("webLead", `select public.create_task('Club Cross Force', '', null, 'zz-t-ops-mem', null, null, 'normal', null, null) r`)).rows[0].r.ok).toBe(false);
+    // CMS admin can add a member via 0021 policy, and update non-Board profiles, but CANNOT grant Board or edit owner
+    expect((await as("cmsAdminMember", `insert into public.admins (github_username, role, added_by) values ('zz-new-mem', 'member', 'zz-t-cms-admin')`)).ok).toBe(true);
+    expect((await as("cmsAdminMember", `update public.task_profiles set display_name = 'New Mem', department = 'Operations' where github_username = 'zz-new-mem'`)).ok).toBe(true);
+    expect((await as("cmsAdminMember", `update public.task_profiles set department = 'Board' where github_username = 'zz-t-cms-admin'`)).ok).toBe(false);
+    expect((await as("cmsAdminMember", `update public.task_profiles set display_name = 'Hacked' where github_username = 'zz-t-board'`)).ok).toBe(false);
   });
 
   it("lets creator add coordinators ONLY when creating a new draft event, not when modifying existing drafts", async () => {
@@ -171,6 +199,24 @@ describe.skipIf(!HAS_DB)("task manager database rules (0023)", () => {
     const createdEvId = Number(created.rows[0].r.id);
     const coords = await as("cmsCreator", `select github_username from public.event_coordinators where event_id = $1 order by github_username`, [createdEvId]);
     expect(coords.rows.map((x) => x.github_username)).toEqual(["zz-t-ops-mem", "zz-t-web-mem"]);
+
+    // Creator CANNOT add THEMSELVES as event coordinator when creating a new event; Admin CAN add themselves
+    const badSelf = await as(
+      "cmsCreator",
+      `select public.create_event_with_coordinators($1::jsonb, $2::text[]) r`,
+      [JSON.stringify({ ...newRow, slug: "zz-creator-self-coord" }), ["zz-t-cms-creator"]],
+    );
+    expect(badSelf.rows[0].r.ok).toBe(false);
+    const adminSelf = await as(
+      "cmsAdminMember",
+      `select public.create_event_with_coordinators($1::jsonb, $2::text[]) r`,
+      [JSON.stringify({ ...newRow, slug: "zz-admin-self-coord", draft: false }), ["zz-t-cms-admin"]],
+    );
+    expect(adminSelf.rows[0].r.ok).toBe(true);
+    // list_task_events returns date metadata for Open/Drafts/Completed grouping
+    const listedEv = await as("webMem", `select id, draft, date_mode from public.list_task_events()`);
+    expect(listedEv.ok).toBe(true);
+    expect(listedEv.rows.some((r) => r.date_mode === "tba" || r.date_mode === "exact")).toBe(true);
 
     // Creator CANNOT take a new event live
     const badLive = await as(
@@ -206,9 +252,11 @@ describe.skipIf(!HAS_DB)("task manager database rules (0023)", () => {
     const tid = Number(tRes.rows[0].r.task.id);
     expect(tRes.rows[0].r.task.is_claimable).toBe(false);
 
-    // Web Dev member CANNOT claim yet, CAN show interest
+    // Web Dev member CANNOT claim yet; ONLY Web Dev members can show interest (Board & Ops Lead cannot!)
     expect((await as("webMem", `select public.claim_task($1) r`, [tid])).rows[0].r.ok).toBe(false);
     expect((await as("opsMem", `select public.toggle_task_interest($1) r`, [tid])).rows[0].r.ok).toBe(false); // wrong dept
+    expect((await as("opsLead", `select public.toggle_task_interest($1) r`, [tid])).rows[0].r.ok).toBe(false); // other dept lead
+    expect((await as("board", `select public.toggle_task_interest($1) r`, [tid])).rows[0].r.ok).toBe(false); // board
     expect((await as("webMem", `select public.toggle_task_interest($1) r`, [tid])).rows[0].r.interested).toBe(true);
     expect((await as("webMem2", `select public.toggle_task_interest($1) r`, [tid])).rows[0].r.interested).toBe(true);
 
@@ -216,12 +264,21 @@ describe.skipIf(!HAS_DB)("task manager database rules (0023)", () => {
     expect((await as("webLead", `select github_username from public.task_interests where task_id = $1`, [tid])).count).toBe(2);
     expect((await as("webMem", `select github_username from public.task_interests where task_id = $1`, [tid])).count).toBe(1);
 
-    // Ops Lead CANNOT open Web Dev's task for claiming; Web Dev Lead CAN!
+    // Neither Ops Lead nor Board can open Web Dev's task for claiming; ONLY Web Dev Lead (or coordinator) CAN!
     expect((await as("opsLead", `select public.open_task_for_claiming($1) r`, [tid])).rows[0].r.ok).toBe(false);
+    expect((await as("board", `select public.open_task_for_claiming($1) r`, [tid])).rows[0].r.ok).toBe(false);
     expect((await as("webLead", `select public.open_task_for_claiming($1) r`, [tid])).rows[0].r.ok).toBe(true);
 
-    // Now webMem claims it -> then self-releases -> resets is_claimable = false for dept triage!
+    // Buddy interest (toggle_buddy_interest): visible task with no buddy lets non-assignee volunteer, blocks assignee & hidden tasks
+    expect((await as("webMem2", `select public.toggle_buddy_interest($1) r`, [tid])).rows[0].r.interested).toBe(true);
+    expect((await as("webMem2", `select kind from public.task_interests where task_id = $1 and github_username = 'zz-t-web-mem-2' order by kind`, [tid])).rows.map((x) => x.kind)).toEqual(["assignee", "buddy"]);
+    expect((await as("opsMem", `select public.toggle_buddy_interest($1) r`, [tid])).rows[0].r.ok).toBe(false); // opsMem cannot see Web Dev pool task
+
+    // Now webMem claims it -> self cannot volunteer as buddy, opsMem cannot see it; Lead assigns buddy clears buddy interests!
     expect((await as("webMem", `select public.claim_task($1) r`, [tid])).rows[0].r.ok).toBe(true);
+    expect((await as("webMem", `select public.toggle_buddy_interest($1) r`, [tid])).rows[0].r.ok).toBe(false);
+    expect((await as("webLead", `select public.update_task_details($1, 'Web Triage Task', '', 'Web Development', 'zz-t-web-mem', 'zz-t-web-mem-2', null, 'normal', null) r`, [tid])).rows[0].r.ok).toBe(true);
+    expect((await as("webLead", `select 1 from public.task_interests where task_id = $1 and kind = 'buddy'`, [tid])).count).toBe(0);
     const released = await as("webMem", `select public.release_task($1, 'Cannot finish this week') r`, [tid]);
     expect(released.rows[0].r.ok).toBe(true);
     expect(released.rows[0].r.task.is_claimable).toBe(false);
@@ -245,7 +302,7 @@ describe.skipIf(!HAS_DB)("task manager database rules (0023)", () => {
     expect((await as("board", `select public.add_task_note($1, 'late note', null) r`, [leadAssigned])).rows[0].r.ok).toBe(false);
 
     // Event Coordinator CAN close tasks on their event (even if assigned to them), zero outside their event
-    const evTask = Number((await as("board", `select public.create_task('Ev Shift Sheet', '', 'Operations', 'zz-t-coord-mem', null, $1, 'normal', null, null) r`, [evId])).rows[0].r.task.id);
+    const evTask = Number((await as("board", `select public.create_task('Ev Shift Sheet', '', 'Creative & Communications', 'zz-t-coord-mem', null, $1, 'normal', null, null) r`, [evId])).rows[0].r.task.id);
     expect((await as("coordMem", `select public.submit_task_for_review($1, 'Sheet ready', 'https://example.com/s') r`, [evTask])).rows[0].r.ok).toBe(true);
     expect((await as("coordMem", `select public.review_task($1, 'approve', 'Done') r`, [evTask])).rows[0].r.ok).toBe(true);
 

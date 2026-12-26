@@ -5,11 +5,17 @@
 
 import { z } from "zod";
 import { DEPARTMENTS, safeHttpUrl } from "@/lib/applications";
+import { deriveStatus, type EventStatus } from "@/lib/event-logic";
+import { ROLES, type Role } from "@/lib/roles";
 
 export { DEPARTMENTS, safeHttpUrl };
 export type Department = (typeof DEPARTMENTS)[number];
 
-/** Club operational hierarchy — strictly separate from CMS `admins.role`! */
+/** Divisions tracked in People (`/admins`): club departments plus Board for owners/board admins. */
+export const CLUB_DIVISIONS = ["Board", ...DEPARTMENTS] as const;
+export type ClubDivision = (typeof CLUB_DIVISIONS)[number];
+
+/** Derived operational tier inside Tasks (computed from CMS role + department). */
 export const TASK_ROLES = ["member", "lead", "board"] as const;
 export type TaskRole = (typeof TASK_ROLES)[number];
 
@@ -18,6 +24,21 @@ export const TASK_ROLE_LABEL: Record<TaskRole, string> = {
   lead: "Dept Lead",
   board: "Board",
 };
+
+export function isClubDivision(v: string | null | undefined): v is ClubDivision {
+  return typeof v === "string" && (CLUB_DIVISIONS as readonly string[]).includes(v);
+}
+
+/** Derives a person's operational Task role from their CMS role and department. */
+export function taskRoleFor(cmsRole: Role, department: ClubDivision | null): TaskRole {
+  if ((cmsRole === "admin" || cmsRole === "owner") && department === "Board") return "board";
+  if ((cmsRole === "admin" || cmsRole === "owner") && department !== null) return "lead";
+  return "member";
+}
+
+export function actorDepartmentFor(department: ClubDivision | null): Department | null {
+  return department && department !== "Board" ? department : null;
+}
 
 export const TASK_STATUSES = ["open", "in_progress", "in_review", "done", "cancelled"] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
@@ -84,7 +105,7 @@ export const TASK_UPDATE_LABEL: Record<TaskUpdateKind, string> = {
 export const REVIEW_DECISIONS = ["approve", "request_changes", "unassign", "cancel", "reopen"] as const;
 export type ReviewDecision = (typeof REVIEW_DECISIONS)[number];
 
-export const TASK_TABS = ["mine", "pool", "review", "buddy", "all", "history"] as const;
+export const TASK_TABS = ["review", "mine", "pool", "dept", "events", "all", "history"] as const;
 export type TaskTab = (typeof TASK_TABS)[number];
 
 export const MAX_EVENT_COORDINATORS = 2;
@@ -92,8 +113,9 @@ export const MAX_EVENT_COORDINATORS = 2;
 export type TaskProfile = {
   github_username: string;
   display_name: string;
+  cms_role: Role;
+  department: ClubDivision | null;
   task_role: TaskRole;
-  department: Department | null;
   updated_by?: string | null;
   updated_at?: string;
 };
@@ -106,17 +128,67 @@ export type EventCoordinator = {
   assigned_at: string;
 };
 
+export type TaskInterestKind = "assignee" | "buddy";
+
 export type TaskInterestRow = {
   id: number;
   task_id: number;
   github_username: string;
+  kind: TaskInterestKind;
   created_at: string;
+};
+
+export const EVENT_GROUPS = ["open", "drafts", "completed"] as const;
+export type EventGroup = (typeof EVENT_GROUPS)[number];
+
+export const EVENT_GROUP_LABEL: Record<EventGroup, string> = {
+  open: "Open",
+  drafts: "Drafts",
+  completed: "Completed",
 };
 
 export type TaskEventSummary = {
   id: number;
   slug: string;
   title: string;
+  draft?: boolean;
+  status_override?: EventStatus | null;
+  date_mode?: "exact" | "month" | "text" | "tba";
+  start_date?: string | null;
+  end_date?: string | null;
+  date_month?: string | null;
+  date_text?: string | null;
+};
+
+export const EMPTY_TAB_COPY: Record<TaskTab, { title: string; body: string }> = {
+  review: {
+    title: "Woohoo, no tasks waiting to be reviewed!",
+    body: "Everyone's submissions are already checked. Grab a coffee while things stay green.",
+  },
+  mine: {
+    title: "Your queue is crystal clear!",
+    body: "Nothing assigned to you or queued for your buddy follow-up right now — check the Open pool if you want a job.",
+  },
+  pool: {
+    title: "The pool is spotless!",
+    body: "No open tasks or department triage requests waiting to be picked up right now.",
+  },
+  dept: {
+    title: "All clear in your department!",
+    body: "No open, in-progress, or review tasks for your team right now.",
+  },
+  events: {
+    title: "No active tasks on your events!",
+    body: "Everything across your coordinated events is wrapped up — create a task above whenever something new kicks off.",
+  },
+  all: {
+    title: "Zero active tasks across the club!",
+    body: "No open, in-progress, or review tasks right now — create one above whenever work kicks off.",
+  },
+  history: {
+    title: "Nothing in the trophy cabinet yet!",
+    body: "Completed and cancelled tasks will land here automatically once work gets wrapped up.",
+  },
 };
 
 export type TaskRow = {
@@ -125,6 +197,7 @@ export type TaskRow = {
   description: string;
   department: Department | null;
   assignee: string | null;
+  suggested_assignee: string | null;
   buddy: string | null;
   ever_assignees: string[];
   is_claimable: boolean;
@@ -199,6 +272,23 @@ export function hasOversightTabs(actor: TaskActor): boolean {
   return actor.taskRole === "board" || actor.taskRole === "lead" || actor.coordinatedEventIds.length > 0;
 }
 
+export function canSeeTaskTab(actor: TaskActor, tab: TaskTab): boolean {
+  switch (tab) {
+    case "mine":
+    case "pool":
+    case "history":
+      return true;
+    case "review":
+      return hasOversightTabs(actor);
+    case "dept":
+      return actor.taskRole === "lead" && actor.department !== null;
+    case "events":
+      return actor.coordinatedEventIds.length > 0;
+    case "all":
+      return actor.taskRole === "board" || actor.taskRole === "lead";
+  }
+}
+
 /** Visibility rule mirroring `tasks` SELECT RLS in migration 0023. */
 export function canViewTask(actor: TaskActor, task: TaskRow): boolean {
   if (actor.taskRole === "board" || actor.taskRole === "lead") return true;
@@ -226,21 +316,30 @@ export function canCreateTask(
   input: { eventId: number | null; department: Department | null; assignee: string | null },
   profiles: ReadonlyMap<string, TaskProfile>,
 ): { ok: true } | { ok: false; message: string } {
-  if (actor.taskRole === "board") return { ok: true };
-  if (isCoordinatorFor(actor, input.eventId)) return { ok: true };
+  const canCross = actor.taskRole === "board" || isCoordinatorFor(actor, input.eventId);
+  const isLead = actor.taskRole === "lead";
+  if (!canCross && !isLead) {
+    return { ok: false, message: "Only Board, Dept Leads, and Event Coordinators (for their event) can create tasks." };
+  }
+  if (!input.assignee) return { ok: true };
 
-  if (actor.taskRole === "lead") {
-    if (!input.assignee) return { ok: true };
-    const target = input.assignee.toLowerCase();
-    if (target === actor.username.toLowerCase()) return { ok: true };
-    const targetProfile = profiles.get(target);
-    if (!actor.department || !targetProfile || targetProfile.department !== actor.department) {
-      return { ok: false, message: "Dept leads can only assign tasks directly to themselves or members of their own department. Leave it open for the target dept lead to triage." };
+  const target = input.assignee.toLowerCase();
+  const targetDept = profiles.get(target)?.department ?? null;
+  if (input.department !== null) {
+    if (targetDept !== input.department) {
+      return { ok: false, message: "When a department is selected, the assignee must belong to that department." };
     }
     return { ok: true };
   }
 
-  return { ok: false, message: "Only Board, Dept Leads, and Event Coordinators (for their event) can create tasks." };
+  if (canCross) return { ok: true };
+  if (target === actor.username.toLowerCase() || (actor.department && targetDept === actor.department)) {
+    return { ok: true };
+  }
+  return {
+    ok: false,
+    message: "Dept leads can only assign club-wide tasks directly to themselves or members of their own department. Pick a target department or leave it open.",
+  };
 }
 
 /** Whether `actor` can manage (edit metadata, assign, review, close, un-assign, cancel) an ACTIVE task. */
@@ -290,22 +389,55 @@ export function canReopenTask(
   return false;
 }
 
+/** Cross-department pick by a non-coordinator Dept Lead enters triage as a suggestion for the target Dept Lead. */
+export function canSuggestCrossDept(
+  actor: TaskActor,
+  eventId: number | null,
+  department: Department | null,
+): boolean {
+  if (actor.taskRole !== "lead" || isCoordinatorFor(actor, eventId)) return false;
+  return department !== null && department !== actor.department;
+}
+
+/** Whether `actor` can directly set `assignee` (vs suggesting for another dept's triage). */
+export function canDirectAssignTask(
+  actor: TaskActor,
+  task: Pick<TaskRow, "status" | "department" | "assignee" | "created_by" | "event_id">,
+  profiles: ReadonlyMap<string, TaskProfile>,
+): boolean {
+  if (!canManageTask(actor, task as TaskRow, profiles)) return false;
+  if (actor.taskRole === "board" || isCoordinatorFor(actor, task.event_id)) return true;
+  if (actor.taskRole !== "lead") return false;
+  if (task.department !== null) return actor.department === task.department;
+  return true;
+}
+
 export function canAssignOnTask(
   actor: TaskActor,
   task: TaskRow,
   nextAssignee: string | null,
   profiles: ReadonlyMap<string, TaskProfile>,
+  nextDepartment: Department | null = task.department,
 ): { ok: true } | { ok: false; message: string } {
   if (!canManageTask(actor, task, profiles)) {
     return { ok: false, message: "You don't have permission to manage this task." };
   }
   if (!nextAssignee) return { ok: true };
-  if (actor.taskRole === "board" || isCoordinatorFor(actor, task.event_id)) return { ok: true };
   const target = nextAssignee.toLowerCase();
+  const targetDept = profiles.get(target)?.department ?? null;
+  if (nextDepartment !== null) {
+    if (targetDept !== nextDepartment) {
+      return { ok: false, message: "When a department is selected, the assignee must belong to that department." };
+    }
+    if (canSuggestCrossDept(actor, task.event_id, nextDepartment) && task.assignee === null) {
+      return { ok: false, message: "Only that department's lead, the event coordinator, or Board can approve and assign this task." };
+    }
+    return { ok: true };
+  }
+  if (actor.taskRole === "board" || isCoordinatorFor(actor, task.event_id)) return { ok: true };
   if (target === actor.username.toLowerCase()) return { ok: true };
-  const targetDept = profiles.get(target)?.department;
   if (actor.department && targetDept === actor.department) return { ok: true };
-  return { ok: false, message: "Dept leads can only assign tasks directly to themselves or members of their own department." };
+  return { ok: false, message: "Dept leads can only assign club-wide tasks directly to themselves or members of their own department." };
 }
 
 /** Anyone assigned a task by someone else cannot change their own buddy (unless event coordinator for that event). */
@@ -322,19 +454,21 @@ export function canChangeBuddy(
   return true;
 }
 
-/** Eligible to view & click "Show interest" while an open dept task awaits Lead triage (`is_claimable = false`). */
-export function canShowInterest(actor: TaskActor, task: TaskRow): boolean {
-  if (task.status !== "open" || task.assignee !== null || task.is_claimable) return false;
-  if (actor.taskRole === "board" || actor.taskRole === "lead") return true;
-  if (isCoordinatorFor(actor, task.event_id)) return true;
-  if (task.department === null) return true;
-  return actor.department !== null && task.department === actor.department;
+/** Eligible to click "Show interest" to become buddy while an active task has no buddy (anyone viewing who isn't already the assignee). */
+export function canShowBuddyInterest(actor: TaskActor, task: Pick<TaskRow, "status" | "buddy" | "assignee">): boolean {
+  if (!isActiveStatus(task.status) || task.buddy !== null) return false;
+  return task.assignee?.toLowerCase() !== actor.username.toLowerCase();
 }
 
-/** Eligible to open a dept-triaged open task so anyone in that dept can claim it. */
+/** Eligible to click "Show interest" while a dept task awaits Lead triage (`is_claimable = false`): only members of that dept. */
+export function canShowInterest(actor: TaskActor, task: TaskRow): boolean {
+  if (task.status !== "open" || task.assignee !== null || task.is_claimable || task.department === null) return false;
+  return actor.taskRole === "member" && actor.department !== null && task.department === actor.department;
+}
+
+/** Eligible to open a dept-triaged open task so anyone in that dept can claim it (target Dept Lead or Event Coordinator only). */
 export function canOpenToClaim(actor: TaskActor, task: TaskRow): boolean {
-  if (task.status !== "open" || task.assignee !== null || task.is_claimable) return false;
-  if (actor.taskRole === "board") return true;
+  if (task.status !== "open" || task.assignee !== null || task.is_claimable || task.department === null) return false;
   if (isCoordinatorFor(actor, task.event_id)) return true;
   return actor.taskRole === "lead" && actor.department !== null && task.department === actor.department;
 }
@@ -342,9 +476,8 @@ export function canOpenToClaim(actor: TaskActor, task: TaskRow): boolean {
 /** Whether `actor` can claim this open task (first-come, first-serve — requires `is_claimable = true`). */
 export function canClaimTask(actor: TaskActor, task: TaskRow): boolean {
   if (task.status !== "open" || task.assignee !== null || !task.is_claimable) return false;
-  if (actor.taskRole === "board" || actor.taskRole === "lead") return true;
-  if (isCoordinatorFor(actor, task.event_id)) return true;
   if (task.department === null) return true;
+  if (isCoordinatorFor(actor, task.event_id)) return true;
   return actor.department !== null && task.department === actor.department;
 }
 
@@ -388,20 +521,61 @@ export function assignableProfilesFor(
   actor: TaskActor,
   eventId: number | null,
   profiles: readonly TaskProfile[],
+  department: Department | null = null,
 ): TaskProfile[] {
-  if (actor.taskRole === "board" || isCoordinatorFor(actor, eventId)) return [...profiles];
-  if (actor.taskRole === "lead") {
-    return profiles.filter(
-      (p) =>
-        p.github_username.toLowerCase() === actor.username.toLowerCase() ||
-        (actor.department !== null && p.department === actor.department),
+  const canAssignCrossDept = actor.taskRole === "board" || isCoordinatorFor(actor, eventId);
+  const isLead = actor.taskRole === "lead";
+  if (!canAssignCrossDept && !isLead) return [];
+
+  return profiles.filter((p) => {
+    // When a specific department is picked, include ONLY that department's members & leads (leads can cross-assign to a selected dept's people too).
+    if (department !== null) return p.department === department;
+    if (canAssignCrossDept) return true;
+    return (
+      p.github_username.toLowerCase() === actor.username.toLowerCase() ||
+      (actor.department !== null && p.department === actor.department)
     );
-  }
-  return [];
+  });
 }
 
 export function todayIst(): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+}
+
+/** Classifies an event into Open (upcoming / ongoing / undated live), Drafts, or Completed. */
+export function eventGroupFor(ev: TaskEventSummary, today = todayIst()): EventGroup {
+  if (ev.draft) return "drafts";
+  const override = ev.status_override ?? null;
+  if (override === "past") return "completed";
+  if (override === "active" || override === "upcoming") return "open";
+
+  const mode = ev.date_mode ?? "tba";
+  let status: EventStatus;
+  if (mode === "exact" && ev.start_date) {
+    status = deriveStatus({ mode: "exact", start: ev.start_date, end: ev.end_date ?? null }, today, override);
+  } else if (mode === "month" && ev.date_month) {
+    status = deriveStatus({ mode: "month", month: ev.date_month }, today, override);
+  } else if (mode === "text") {
+    status = deriveStatus(
+      { mode: "text", text: ev.date_text?.trim() || "TBA", month: ev.date_month ?? null, place: ev.start_date ?? null },
+      today,
+      override,
+    );
+  } else {
+    status = deriveStatus({ mode: "tba", place: ev.start_date ?? null }, today, override);
+  }
+  return status === "past" ? "completed" : "open";
+}
+
+export function groupTaskEvents(
+  events: readonly TaskEventSummary[],
+  today = todayIst(),
+): Record<EventGroup, TaskEventSummary[]> {
+  const grouped: Record<EventGroup, TaskEventSummary[]> = { open: [], drafts: [], completed: [] };
+  for (const ev of events) {
+    grouped[eventGroupFor(ev, today)].push(ev);
+  }
+  return grouped;
 }
 
 export function isOverdue(task: Pick<TaskRow, "due_date" | "status">, today = todayIst()): boolean {
@@ -436,41 +610,180 @@ export function sortHistory(tasks: readonly TaskRow[]): TaskRow[] {
   });
 }
 
+export type DeptFilterValue = Department | "club";
+export type EventFilterValue = number | "none";
+
 export type TaskFilters = {
   tab: TaskTab;
-  dept: Department | "club" | "all";
-  status: TaskStatus | "all";
-  eventId: number | "none" | "all";
-  person: string;
-  priority: TaskPriority | "all";
+  depts: DeptFilterValue[];
+  statuses: TaskStatus[];
+  events: EventFilterValue[];
+  persons: string[];
+  priorities: TaskPriority[];
   overdue: boolean;
   q: string;
 };
 
-export function parseTaskFilters(params: Record<string, string | undefined>, actor: TaskActor): TaskFilters {
-  const rawTab = params.tab ?? "mine";
-  let tab: TaskTab = (TASK_TABS as readonly string[]).includes(rawTab) ? (rawTab as TaskTab) : "mine";
-  if ((tab === "all" || tab === "review") && !hasOversightTabs(actor)) tab = "mine";
+export function countAdvancedTaskFilters(filters: Pick<TaskFilters, "priorities" | "statuses" | "persons" | "overdue">): number {
+  return (
+    filters.priorities.length +
+    filters.statuses.length +
+    filters.persons.length +
+    (filters.overdue ? 1 : 0)
+  );
+}
 
-  const rawDept = params.dept ?? "all";
-  const dept: TaskFilters["dept"] =
-    rawDept === "club" ? "club" : isDepartment(rawDept) ? rawDept : "all";
+export function hasAnyTaskFilter(filters: TaskFilters): boolean {
+  return (
+    filters.q !== "" ||
+    filters.depts.length > 0 ||
+    filters.events.length > 0 ||
+    countAdvancedTaskFilters(filters) > 0
+  );
+}
 
-  const rawStatus = params.status ?? "all";
-  const status: TaskFilters["status"] = isTaskStatus(rawStatus) ? rawStatus : "all";
+export type DashboardTaskSummary = {
+  myActiveCount: number;
+  needsReviewCount: number | null;
+  overdueCount: number;
+  overdueLabel: string;
+  overdueHref: string;
+};
 
-  const rawEvent = params.event ?? "all";
-  const parsedEvent = Number(rawEvent);
-  const eventId: TaskFilters["eventId"] =
-    rawEvent === "none" ? "none" : Number.isInteger(parsedEvent) && parsedEvent > 0 ? parsedEvent : "all";
+/** Computes role-appropriate Task counts & deep links for the Dashboard (`/`) without duplicating filter rules. */
+export function dashboardTaskSummary(
+  allVisible: readonly TaskRow[],
+  actor: TaskActor,
+  profiles: ReadonlyMap<string, TaskProfile>,
+  today = todayIst(),
+): DashboardTaskSummary {
+  const myActiveCount = tasksForTab(allVisible, actor, parseTaskFilters({ tab: "mine" }, actor, "mine"), profiles, today).length;
+  const needsReviewCount = hasOversightTabs(actor)
+    ? tasksForTab(allVisible, actor, parseTaskFilters({ tab: "review" }, actor, "review"), profiles, today).length
+    : null;
 
-  const person = (params.person ?? "").trim().replace(/^@/, "").toLowerCase().slice(0, 40);
-  const rawPriority = params.priority ?? "all";
-  const priority: TaskFilters["priority"] = isTaskPriority(rawPriority) ? rawPriority : "all";
-  const overdue = params.overdue === "1";
-  const q = (params.q ?? "").trim().slice(0, 80);
+  const overdueScope: { tab: TaskTab; label: string } =
+    actor.taskRole === "board"
+      ? { tab: "all", label: "Club overdue" }
+      : actor.taskRole === "lead" && actor.department !== null
+        ? { tab: "dept", label: "Dept overdue" }
+        : actor.coordinatedEventIds.length > 0
+          ? { tab: "events", label: "Event overdue" }
+          : { tab: "mine", label: "Overdue" };
 
-  return { tab, dept, status, eventId, person, priority, overdue, q };
+  const overdueCount = tasksForTab(
+    allVisible,
+    actor,
+    { ...parseTaskFilters({ tab: overdueScope.tab }, actor, overdueScope.tab), overdue: true },
+    profiles,
+    today,
+  ).length;
+
+  return {
+    myActiveCount,
+    needsReviewCount,
+    overdueCount,
+    overdueLabel: overdueScope.label,
+    overdueHref: `/tasks?tab=${overdueScope.tab}&overdue=1`,
+  };
+}
+
+/** Deep-links to the best Tasks tab for viewing all active tasks of an event (avoids landing in Needs review / My tasks with 0 matches). */
+export function eventTasksHref(actor: TaskActor, eventId: number): string {
+  if (canSeeTaskTab(actor, "all")) return `/tasks?tab=all&event=${eventId}`;
+  if (isCoordinatorFor(actor, eventId)) return `/tasks?tab=events&event=${eventId}`;
+  return `/tasks?event=${eventId}`;
+}
+
+export function defaultTaskTab(
+  allVisible: readonly TaskRow[],
+  actor: TaskActor,
+  profiles: ReadonlyMap<string, TaskProfile>,
+): TaskTab {
+  if (hasOversightTabs(actor) && allVisible.some((t) => t.status === "in_review" && canManageTask(actor, t, profiles))) {
+    return "review";
+  }
+  const me = actor.username.toLowerCase();
+  if (
+    allVisible.some(
+      (t) =>
+        isActiveStatus(t.status) &&
+        t.status !== "in_review" &&
+        (t.assignee?.toLowerCase() === me || t.buddy?.toLowerCase() === me),
+    )
+  ) {
+    return "mine";
+  }
+  return "pool";
+}
+
+function rawParamList(v: string | string[] | undefined): string[] {
+  const arr = Array.isArray(v) ? v : v !== undefined ? [v] : [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of arr) {
+    const clean = item.trim();
+    if (!clean || clean === "all" || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+export function parseTaskFilters(
+  params: Record<string, string | string[] | undefined>,
+  actor: TaskActor,
+  fallbackTab: TaskTab = "mine",
+): TaskFilters {
+  const rawTabVal = Array.isArray(params.tab) ? params.tab[0] : params.tab;
+  const normalizedTab = rawTabVal === "buddy" ? "mine" : (rawTabVal ?? fallbackTab);
+  let tab: TaskTab = (TASK_TABS as readonly string[]).includes(normalizedTab)
+    ? (normalizedTab as TaskTab)
+    : fallbackTab;
+  if (!canSeeTaskTab(actor, tab)) {
+    tab = canSeeTaskTab(actor, fallbackTab) ? fallbackTab : "mine";
+  }
+
+  const depts: DeptFilterValue[] = [];
+  if (tab !== "dept") {
+    for (const d of rawParamList(params.dept)) {
+      if (d === "club" || isDepartment(d)) depts.push(d);
+    }
+  }
+
+  const statuses: TaskStatus[] = [];
+  for (const s of rawParamList(params.status)) {
+    if (isTaskStatus(s)) statuses.push(s);
+  }
+
+  const events: EventFilterValue[] = [];
+  for (const e of rawParamList(params.event)) {
+    if (e === "none") {
+      events.push("none");
+    } else {
+      const n = Number(e);
+      if (Number.isInteger(n) && n > 0 && !events.includes(n)) events.push(n);
+    }
+  }
+
+  const persons: string[] = [];
+  for (const p of rawParamList(params.person)) {
+    const clean = p.replace(/^@/, "").toLowerCase().slice(0, 40);
+    if (clean && !persons.includes(clean)) persons.push(clean);
+  }
+
+  const priorities: TaskPriority[] = [];
+  for (const pr of rawParamList(params.priority)) {
+    if (isTaskPriority(pr)) priorities.push(pr);
+  }
+
+  const rawOverdue = Array.isArray(params.overdue) ? params.overdue[0] : params.overdue;
+  const overdue = rawOverdue === "1" || rawOverdue === "on" || rawOverdue === "true";
+
+  const rawQ = Array.isArray(params.q) ? params.q[0] : params.q;
+  const q = (rawQ ?? "").trim().slice(0, 80);
+
+  return { tab, depts, statuses, events, persons, priorities, overdue, q };
 }
 
 export function tasksForTab(
@@ -485,29 +798,44 @@ export function tasksForTab(
 
   switch (filters.tab) {
     case "mine":
-      rows = allVisible.filter((t) => isActiveStatus(t.status) && t.assignee?.toLowerCase() === me);
+      // Merged My tasks + Buddy view for active tasks
+      rows = allVisible.filter(
+        (t) =>
+          isActiveStatus(t.status) &&
+          (t.assignee?.toLowerCase() === me || t.buddy?.toLowerCase() === me),
+      );
       break;
     case "pool":
-      // Pool includes both Claimable open tasks AND Dept Triage open tasks where the user can Show Interest / Open to Claim.
+      // Pool includes Claimable tasks, Dept Triage tasks for members/target leads, and unassigned tasks the viewer manages.
       rows = allVisible.filter(
         (t) =>
           t.status === "open" &&
           t.assignee === null &&
-          (canClaimTask(actor, t) || canShowInterest(actor, t) || canOpenToClaim(actor, t)),
+          (canClaimTask(actor, t) || canShowInterest(actor, t) || canOpenToClaim(actor, t) || canManageTask(actor, t, profiles)),
       );
       break;
     case "review":
       rows = allVisible.filter((t) => t.status === "in_review" && canManageTask(actor, t, profiles));
       break;
-    case "buddy":
-      rows = allVisible.filter((t) => isActiveStatus(t.status) && t.buddy?.toLowerCase() === me);
+    case "dept":
+      rows =
+        actor.taskRole === "lead" && actor.department !== null
+          ? allVisible.filter(
+              (t) =>
+                isActiveStatus(t.status) &&
+                (t.department === actor.department ||
+                  (t.assignee !== null && profiles.get(t.assignee.toLowerCase())?.department === actor.department)),
+            )
+          : [];
+      break;
+    case "events":
+      rows = allVisible.filter((t) => isActiveStatus(t.status) && isCoordinatorFor(actor, t.event_id));
       break;
     case "all":
-      rows = allVisible.filter(
-        (t) =>
-          isActiveStatus(t.status) &&
-          (actor.taskRole === "board" || actor.taskRole === "lead" || isCoordinatorFor(actor, t.event_id)),
-      );
+      rows =
+        actor.taskRole === "board" || actor.taskRole === "lead"
+          ? allVisible.filter((t) => isActiveStatus(t.status))
+          : [];
       break;
     case "history":
       rows = allVisible.filter((t) => isHistoryStatus(t.status));
@@ -515,18 +843,28 @@ export function tasksForTab(
   }
 
   rows = rows.filter((t) => {
-    if (filters.dept === "club" && t.department !== null) return false;
-    if (filters.dept !== "all" && filters.dept !== "club" && t.department !== filters.dept) return false;
-    if (filters.status !== "all" && t.status !== filters.status) return false;
-    if (filters.eventId === "none" && t.event_id !== null) return false;
-    if (typeof filters.eventId === "number" && t.event_id !== filters.eventId) return false;
-    if (filters.priority !== "all" && t.priority !== filters.priority) return false;
+    if (filters.depts.length > 0) {
+      const matchDept =
+        (t.department === null && filters.depts.includes("club")) ||
+        (t.department !== null && filters.depts.includes(t.department));
+      if (!matchDept) return false;
+    }
+    if (filters.statuses.length > 0 && !filters.statuses.includes(t.status)) return false;
+    if (filters.events.length > 0) {
+      const matchEvent =
+        (t.event_id === null && filters.events.includes("none")) ||
+        (t.event_id !== null && filters.events.includes(t.event_id));
+      if (!matchEvent) return false;
+    }
+    if (filters.priorities.length > 0 && !filters.priorities.includes(t.priority)) return false;
     if (filters.overdue && !isOverdue(t, today)) return false;
-    if (filters.person) {
-      const p = filters.person;
-      const inCurrent = t.assignee?.toLowerCase() === p || t.buddy?.toLowerCase() === p;
-      const inHistory = filters.tab === "history" && t.ever_assignees.some((u) => u.toLowerCase() === p);
-      if (!inCurrent && !inHistory) return false;
+    if (filters.persons.length > 0) {
+      const matchPerson = filters.persons.some((p) => {
+        const inCurrent = t.assignee?.toLowerCase() === p || t.buddy?.toLowerCase() === p;
+        const inHistory = filters.tab === "history" && t.ever_assignees.some((u) => u.toLowerCase() === p);
+        return inCurrent || inHistory;
+      });
+      if (!matchPerson) return false;
     }
     if (filters.q) {
       const needle = filters.q.toLowerCase();
@@ -667,27 +1005,30 @@ export function parseShortNote(form: FormData): { ok: true; body: string; link: 
   return { ok: true, body: res.data.body, link: res.data.link ? safeHttpUrl(res.data.link) : null };
 }
 
-export const taskProfileFormSchema = z
-  .object({
-    github_username: z.string().trim().transform((v) => v.replace(/^@/, "").toLowerCase()).pipe(z.string().min(1, "Username required.")),
-    display_name: z.string().trim().max(80, "Display name must be 80 characters or fewer."),
-    task_role: z.enum(TASK_ROLES),
-    department: optDeptSchema,
-  })
-  .refine((d) => d.task_role !== "lead" || d.department !== null, {
-    message: "Dept Leads must have a department assigned.",
-    path: ["department"],
-  });
+const optDivisionSchema = z
+  .string()
+  .trim()
+  .transform((v) => (v === "" ? null : v))
+  .refine((v) => v === null || isClubDivision(v), "Pick a valid department.");
 
-export function parseTaskProfileForm(form: FormData):
-  | { ok: true; data: { github_username: string; display_name: string; task_role: TaskRole; department: Department | null } }
+export const personProfileFormSchema = z.object({
+  github_username: z.string().trim().transform((v) => v.replace(/^@/, "").toLowerCase()).pipe(z.string().min(1, "Username required.")),
+  display_name: z.string().trim().min(2, "Enter their name (at least 2 characters).").max(80, "Name must be 80 characters or fewer."),
+  department: optDivisionSchema,
+});
+
+export function parsePersonProfileForm(form: FormData):
+  | { ok: true; data: { github_username: string; display_name: string; department: ClubDivision | null } }
   | { ok: false; message: string } {
-  const res = taskProfileFormSchema.safeParse({
+  const res = personProfileFormSchema.safeParse({
     github_username: String(form.get("github_username") ?? ""),
     display_name: String(form.get("display_name") ?? ""),
-    task_role: String(form.get("task_role") ?? "member"),
     department: String(form.get("department") ?? ""),
   });
-  if (!res.success) return { ok: false, message: res.error.issues[0]?.message ?? "Invalid roster entry." };
-  return { ok: true, data: res.data as { github_username: string; display_name: string; task_role: TaskRole; department: Department | null } };
+  if (!res.success) return { ok: false, message: res.error.issues[0]?.message ?? "Invalid person details." };
+  return { ok: true, data: res.data as { github_username: string; display_name: string; department: ClubDivision | null } };
+}
+
+export function isCmsRoleValue(v: string): v is Role {
+  return (ROLES as readonly string[]).includes(v);
 }

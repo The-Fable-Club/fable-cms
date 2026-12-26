@@ -1,19 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { MIN_ROLE, RANK, ROLES, can, canDeleteEvent, canSaveEvent, navFor, roleFromLegacyRank, roleFromRank, type Action, type Role } from "@/lib/roles";
+import { MIN_ROLE, RANK, ROLES, can, canDeleteEvent, canSaveEvent, navFor, roleFromRank, type Action, type Role } from "@/lib/roles";
 
 describe("role levels", () => {
-  it("are ordered club_member < member < creator < admin < owner", () => {
-    expect(ROLES.map((r) => RANK[r])).toEqual([1, 2, 3, 4, 5]);
+  it("are ordered member < creator < admin < owner", () => {
+    expect(ROLES.map((r) => RANK[r])).toEqual([1, 2, 3, 4]);
   });
-  it("map back from cms_rank and legacy role_rank, and unknown ranks are nobody", () => {
-    expect(roleFromRank(1)).toBe("club_member");
-    expect(roleFromRank(4)).toBe("admin");
+  it("map back from role_rank and unknown ranks are nobody", () => {
+    expect(roleFromRank(1)).toBe("member");
+    expect(roleFromRank(3)).toBe("admin");
+    expect(roleFromRank(4)).toBe("owner");
     expect(roleFromRank(0)).toBeNull();
     expect(roleFromRank(null)).toBeNull();
     expect(roleFromRank(9)).toBeNull();
-    expect(roleFromLegacyRank(1)).toBe("member");
-    expect(roleFromLegacyRank(4)).toBe("owner");
-    expect(roleFromLegacyRank(0)).toBeNull();
   });
 });
 
@@ -31,27 +29,18 @@ describe("permissions", () => {
   });
   it("matches the agreed matrix exactly", () => {
     const table: Record<Role, Action[]> = {
-      club_member: ["read_tasks"],
       member: ["read_tasks", "read_signups", "read_questions"],
       creator: ["read_tasks", "read_signups", "read_questions", "edit_draft_events", "upload_media", "answer_questions"],
-      admin: ["read_tasks", "read_signups", "read_questions", "edit_draft_events", "upload_media", "answer_questions", "edit_live_events", "manage_members", "triage_signups", "take_attendance", "moderate_questions", "manage_task_team", "manage_event_coordinators", "publish", "view_releases", "view_activity", "clean_media", "add_people"],
+      admin: ["read_tasks", "read_signups", "read_questions", "edit_draft_events", "upload_media", "answer_questions", "edit_live_events", "manage_members", "triage_signups", "take_attendance", "moderate_questions", "manage_event_coordinators", "publish", "view_releases", "view_activity", "clean_media", "add_people"],
       owner: actions,
     };
     for (const r of ROLES) expect(actions.filter((a) => can(r, a)).sort(), r).toEqual([...table[r]].sort());
   });
-  it("club_member cannot read applications, registrations, questions or attendance", () => {
-    expect(can("club_member", "read_tasks")).toBe(true);
-    expect(can("club_member", "read_signups")).toBe(false);
-    expect(can("club_member", "read_questions")).toBe(false);
-  });
-  it("only CMS admins and owners manage task roster and existing event coordinators", () => {
-    for (const act of ["manage_task_team", "manage_event_coordinators"] as const) {
-      expect(can("club_member", act)).toBe(false);
-      expect(can("member", act)).toBe(false);
-      expect(can("creator", act)).toBe(false);
-      expect(can("admin", act)).toBe(true);
-      expect(can("owner", act)).toBe(true);
-    }
+  it("only CMS admins and owners change existing event coordinators", () => {
+    expect(can("member", "manage_event_coordinators")).toBe(false);
+    expect(can("creator", "manage_event_coordinators")).toBe(false);
+    expect(can("admin", "manage_event_coordinators")).toBe(true);
+    expect(can("owner", "manage_event_coordinators")).toBe(true);
   });
   it("only admins take attendance and OD (an official university request)", () => {
     expect(can("member", "take_attendance")).toBe(false);
@@ -91,9 +80,8 @@ describe("canSaveEvent", () => {
     expect(canSaveEvent("creator", { existingDraft: true, newDraft: false }).ok).toBe(false);
     expect(canSaveEvent("creator", { existingDraft: null, newDraft: false }).ok).toBe(false);
   });
-  it("members and club_members may not edit events at all", () => {
+  it("members may not edit events at all", () => {
     expect(canSaveEvent("member", { existingDraft: true, newDraft: true }).ok).toBe(false);
-    expect(canSaveEvent("club_member", { existingDraft: true, newDraft: true }).ok).toBe(false);
   });
 });
 
@@ -125,10 +113,9 @@ describe("deleting an event", () => {
 describe("navigation", () => {
   const links = (r: Role) => navFor(r).map((n) => n.label);
   it("shows each role only what it can use", () => {
-    expect(links("club_member")).toEqual(["Dashboard"]);
-    expect(links("member")).toEqual(["Dashboard", "Applications", "Registrations", "Questions", "Attendance"]);
-    expect(links("creator")).toEqual(["Dashboard", "Events", "Applications", "Registrations", "Questions", "Attendance"]);
-    expect(links("admin")).toEqual(["Dashboard", "Events", "Members", "Applications", "Registrations", "Questions", "Attendance", "Releases", "Activity", "Media", "People"]);
-    expect(links("owner")).toEqual(["Dashboard", "Events", "Members", "Applications", "Registrations", "Questions", "Attendance", "Releases", "Activity", "Media", "People"]);
+    expect(links("member")).toEqual(["Dashboard", "Tasks", "Applications", "Registrations", "Questions", "Attendance"]);
+    expect(links("creator")).toEqual(["Dashboard", "Tasks", "Events", "Applications", "Registrations", "Questions", "Attendance"]);
+    expect(links("admin")).toEqual(["Dashboard", "Tasks", "Events", "Members", "Applications", "Registrations", "Questions", "Attendance", "Releases", "Activity", "Media", "People"]);
+    expect(links("owner")).toEqual(["Dashboard", "Tasks", "Events", "Members", "Applications", "Registrations", "Questions", "Attendance", "Releases", "Activity", "Media", "People"]);
   });
 });

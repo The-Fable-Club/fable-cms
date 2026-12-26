@@ -1,43 +1,32 @@
-// Who can do what in the CMS. Five levels; each includes everything below it.
+// Who can do what in the CMS. Four levels; each includes everything below it.
 // The DATABASE enforces the same rules with row level security (migrations 0006 & 0023); this file drives
 // what the app shows and refuses early, and is kept in step with the policies by tests.
 
-export const ROLES = ["club_member", "member", "creator", "admin", "owner"] as const;
+export const ROLES = ["member", "creator", "admin", "owner"] as const;
 export type Role = (typeof ROLES)[number];
 
 export const RANK: Record<Role, number> = {
-  club_member: 1,
-  member: 2,
-  creator: 3,
-  admin: 4,
-  owner: 5,
+  member: 1,
+  creator: 2,
+  admin: 3,
+  owner: 4,
 };
 
 export const ROLE_INFO: Record<Role, { label: string; summary: string }> = {
-  club_member: {
-    label: "Club member",
-    summary: "Can access member-only operational tools such as Tasks. Cannot read sign-ups, applications, attendance or site content.",
-  },
-  member: { label: "Member", summary: "Can read applications and registrations, and use Tasks. Cannot change or publish anything." },
-  creator: { label: "Creator", summary: "Can also create events (including initial coordinators) and edit drafts, and upload photos. Cannot edit live events or publish." },
-  admin: { label: "Admin", summary: "Can also manage everything on the site (events, members, sign-ups), take attendance and OD, manage task team roster & coordinators, and publish. Can add people up to Admin." },
-  owner: { label: "Owner", summary: "Everything, including adding, removing and re-leveling people, and rolling back releases." },
+  member: { label: "Member", summary: "Can read applications and registrations, and use Tasks (as a Member in their department). Cannot change or publish anything." },
+  creator: { label: "Creator", summary: "Can also create events (including initial coordinators) and edit drafts, and upload photos. Regular Member in Tasks; cannot edit live events or publish." },
+  admin: { label: "Admin", summary: "Can manage site content, sign-ups, attendance/OD, event coordinators, and publish; add people up to Admin; and lead their assigned department in Tasks (or Board if assigned Board)." },
+  owner: { label: "Owner", summary: "Full CMS control (adding/removing/re-leveling people, assigning Board, rolling back releases). In Tasks, acts as Board only if assigned Board, or Dept Lead if assigned a department." },
 };
 
-/** Maps `cms_rank()` (1..5) back to a Role. */
+/** Maps `role_rank()` (1..4) back to a Role. */
 export function roleFromRank(rank: number | null | undefined): Role | null {
   return ROLES.find((r) => RANK[r] === rank) ?? null;
 }
 
-/** Fallback mapper for databases that only have legacy `role_rank()` (1..4 = member..owner). */
-export function roleFromLegacyRank(rank: number | null | undefined): Role | null {
-  const legacy: Record<number, Role> = { 1: "member", 2: "creator", 3: "admin", 4: "owner" };
-  return typeof rank === "number" ? (legacy[rank] ?? null) : null;
-}
-
 /** The lowest role allowed to do each thing. */
 export const MIN_ROLE = {
-  read_tasks: "club_member", // Tasks workspace (fine-grained club roles live in task_profiles)
+  read_tasks: "member", // Tasks workspace (Board/Dept Lead/Member derived from CMS role + department)
   read_signups: "member", // applications and registrations: view and download
   read_questions: "member", // questions asked under events
   answer_questions: "creator", // write or edit an answer (not shown until an admin says so)
@@ -48,7 +37,6 @@ export const MIN_ROLE = {
   triage_signups: "admin", // change status and notes on applications and registrations
   take_attendance: "admin", // import the roster, add walk-ins, manage checkpoints, mark people present, set OD slots and overrides
   moderate_questions: "admin", // show an answer on the site, hide, email the asker, delete
-  manage_task_team: "admin", // set club task roles (board/lead/member) and department inside /tasks/team
   manage_event_coordinators: "admin", // change event coordinators on existing events
   publish: "admin",
   view_releases: "admin",
@@ -95,9 +83,10 @@ export function canDeleteEvent(
   return { ok: true };
 }
 
-/** The pages in the navigation for a role. (`/tasks` link is added once Stage 3 implements `/tasks`.) */
+/** The pages in the navigation for a role. */
 export const NAV: { href: string; label: string; action: Action }[] = [
   { href: "/", label: "Dashboard", action: "read_tasks" },
+  { href: "/tasks", label: "Tasks", action: "read_tasks" },
   { href: "/events", label: "Events", action: "edit_draft_events" },
   { href: "/members", label: "Members", action: "manage_members" },
   { href: "/applications", label: "Applications", action: "read_signups" },

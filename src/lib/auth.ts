@@ -1,6 +1,6 @@
 import "server-only";
 import { redirect } from "next/navigation";
-import { can, roleFromLegacyRank, roleFromRank, type Action, type Role } from "@/lib/roles";
+import { can, roleFromRank, type Action, type Role } from "@/lib/roles";
 import { createClient } from "@/lib/supabase/server";
 
 export type Admin = {
@@ -13,7 +13,7 @@ export type Admin = {
 /**
  * The signed-in person with a CMS role, or null.
  *
- * Authorisation is decided by the database, not by this app: `cms_rank()` / `role_rank()` reads
+ * Authorisation is decided by the database, not by this app: `role_rank()` reads
  * the GitHub username from `auth.identities` (set by the provider, not editable by the user) and
  * looks it up in the `admins` table.
  */
@@ -30,17 +30,12 @@ export async function getAdmin(): Promise<Admin | null> {
   if (!username) return null;
 
   let role: Role | null = null;
-  const cmsRanked = await supabase.rpc("cms_rank");
-  if (!cmsRanked.error) {
-    role = roleFromRank(cmsRanked.data as number);
+  const ranked = await supabase.rpc("role_rank");
+  if (!ranked.error) {
+    role = roleFromRank(ranked.data as number);
   } else {
-    const ranked = await supabase.rpc("role_rank");
-    if (!ranked.error) {
-      role = roleFromLegacyRank(ranked.data as number);
-    } else {
-      const [admin, owner] = await Promise.all([supabase.rpc("is_admin"), supabase.rpc("is_owner")]);
-      role = owner.data === true ? "owner" : admin.data === true ? "admin" : null;
-    }
+    const [admin, owner] = await Promise.all([supabase.rpc("is_admin"), supabase.rpc("is_owner")]);
+    role = owner.data === true ? "owner" : admin.data === true ? "admin" : null;
   }
   if (!role) return null;
 
