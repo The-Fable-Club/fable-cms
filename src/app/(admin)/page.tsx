@@ -1,7 +1,10 @@
+import Link from "next/link";
 import { PublishPanel } from "@/components/publish-panel";
 import { requireAdmin } from "@/lib/auth";
 import { can, ROLE_INFO } from "@/lib/roles";
 import { createClient } from "@/lib/supabase/server";
+import { dashboardTaskSummary } from "@/lib/tasks";
+import { getTaskActor, listEventCoordinators, listTaskProfiles, listVisibleTasks } from "@/lib/tasks-db";
 
 export const metadata = { title: "Dashboard" };
 
@@ -34,17 +37,32 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
     .limit(1)
     .maybeSingle();
 
-  const [events, members, aims, newApps, newRegs, newQs, ...changed] = await Promise.all([
+  const [events, members, aims, newApps, newRegs, newQs, profiles, coordinators, visibleTasks, ...changed] = await Promise.all([
     count("events"),
     count("members"),
     count("aims"),
     count("applications", { col: "status", eq: "new" }),
     count("registrations", { col: "status", eq: "new" }),
     countNewQuestions(),
+    listTaskProfiles(),
+    listEventCoordinators(),
+    listVisibleTasks(),
     // "Unpublished changes": rows edited since the last release (or everything, before the first one).
     ...CONTENT_TABLES.map((t) => (last ? count(t, { col: "updated_at", gt: last.published_at }) : count(t))),
   ]);
   const unpublished = changed.reduce((a, b) => a + b, 0);
+
+  const actor = await getTaskActor(admin.username, admin.role, profiles, coordinators);
+  const profileMap = new Map(profiles.map((p) => [p.github_username.toLowerCase(), p]));
+  const taskSummary = dashboardTaskSummary(visibleTasks, actor, profileMap);
+  const taskCards = [
+    { label: "My active tasks", value: taskSummary.myActiveCount, href: "/tasks?tab=mine", urgent: false },
+    ...(taskSummary.needsReviewCount !== null
+      ? [{ label: "Needs review", value: taskSummary.needsReviewCount, href: "/tasks?tab=review", urgent: taskSummary.needsReviewCount > 0 }]
+      : []),
+    { label: taskSummary.overdueLabel, value: taskSummary.overdueCount, href: taskSummary.overdueHref, urgent: taskSummary.overdueCount > 0 },
+  ];
+  const taskGridCols = taskCards.length === 3 ? "sm:grid-cols-3" : "sm:grid-cols-2";
 
   const cards = [
     ...(can(admin.role, "edit_draft_events") ? [{ label: "Events", value: events }] : []),
@@ -53,6 +71,15 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
     { label: "New registrations", value: newRegs },
     { label: "Unanswered questions", value: newQs },
   ];
+
+  const gridCols =
+    cards.length === 4
+      ? "sm:grid-cols-2 lg:grid-cols-4"
+      : cards.length === 3
+        ? "sm:grid-cols-3"
+        : cards.length === 2
+          ? "sm:grid-cols-2"
+          : "sm:grid-cols-2 lg:grid-cols-3";
 
   return (
     <div className="space-y-10">
@@ -66,11 +93,27 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
         <p className="mt-1 text-sm text-ink/60">
           Signed in as {ROLE_INFO[admin.role].label}. {ROLE_INFO[admin.role].summary}
         </p>
-        <dl className="mt-6 grid gap-px border-2 border-ink bg-ink sm:grid-cols-2 lg:grid-cols-3">
+        <dl className={`mt-6 grid gap-px border-2 border-ink bg-ink ${gridCols}`}>
           {cards.map((c) => (
             <div key={c.label} className="bg-paper p-5">
               <dt className="font-mono text-xs uppercase tracking-widest text-ink/60">{c.label}</dt>
               <dd className="mt-2 text-4xl font-semibold tabular-nums">{c.value}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+
+      <section>
+        <h2 className="text-xl font-semibold">Tasks</h2>
+        <dl className={`mt-4 grid gap-px border-2 border-ink bg-ink ${taskGridCols}`}>
+          {taskCards.map((c) => (
+            <div key={c.label} className="bg-paper transition-colors hover:bg-paper-raised">
+              <Link href={c.href} className="block p-5">
+                <dt className="font-mono text-xs uppercase tracking-widest text-ink/60">{c.label}</dt>
+                <dd className={`mt-2 text-4xl font-semibold tabular-nums ${c.urgent ? "text-clay-deep" : "text-ink"}`}>
+                  {c.value}
+                </dd>
+              </Link>
             </div>
           ))}
         </dl>

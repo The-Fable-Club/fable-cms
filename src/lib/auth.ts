@@ -13,10 +13,9 @@ export type Admin = {
 /**
  * The signed-in person with a CMS role, or null.
  *
- * Authorisation is decided by the database, not by this app: `role_rank()` reads the GitHub
- * username from `auth.identities` (set by the provider, not editable by the user) and looks it
- * up in the `admins` table. The row level security policies use the same function, so even a
- * request that skips this app gets the same answer. The username here is only for display.
+ * Authorisation is decided by the database, not by this app: `role_rank()` reads
+ * the GitHub username from `auth.identities` (set by the provider, not editable by the user) and
+ * looks it up in the `admins` table.
  */
 export async function getAdmin(): Promise<Admin | null> {
   const supabase = await createClient();
@@ -35,7 +34,6 @@ export async function getAdmin(): Promise<Admin | null> {
   if (!ranked.error) {
     role = roleFromRank(ranked.data as number);
   } else {
-    // Before migration 0006 only is_admin()/is_owner() exist: owners stay owners, other admins act as admins.
     const [admin, owner] = await Promise.all([supabase.rpc("is_admin"), supabase.rpc("is_owner")]);
     role = owner.data === true ? "owner" : admin.data === true ? "admin" : null;
   }

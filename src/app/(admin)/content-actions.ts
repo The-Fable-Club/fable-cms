@@ -3,10 +3,12 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireCan } from "@/lib/auth";
-import { canDeleteEvent, canSaveEvent } from "@/lib/roles";
+import { can, canDeleteEvent, canSaveEvent } from "@/lib/roles";
 import { parseEventForm, parseMemberForm } from "@/lib/forms";
 import { publicEnv } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
+import { MAX_EVENT_COORDINATORS } from "@/lib/tasks";
+import { getEventTaskCount } from "@/lib/tasks-db";
 import type { FormState } from "./form-state";
 
 type DbError = { code?: string; message: string } | null;
@@ -22,6 +24,20 @@ export async function saveEventAction(id: number | null, _prev: FormState, form:
   const parsed = parseEventForm(form, publicEnv().url);
   if (!parsed.ok) return { errors: parsed.errors, message: "Not saved: please fix the highlighted fields." };
 
+  const coordinators = [...new Set(form.getAll("coordinators").map((x) => String(x).trim().toLowerCase()).filter(Boolean))];
+  if (coordinators.length > MAX_EVENT_COORDINATORS) {
+    return {
+      errors: { coordinators: `An event can have at most ${MAX_EVENT_COORDINATORS} coordinators.` },
+      message: "Not saved: please fix the highlighted fields.",
+    };
+  }
+  if (!can(admin.role, "manage_event_coordinators") && coordinators.includes(admin.username.toLowerCase())) {
+    return {
+      errors: { coordinators: "Only CMS Admins and Owners can add themselves as an event coordinator." },
+      message: "Not saved: please fix the highlighted fields.",
+    };
+  }
+
   const supabase = await createClient();
   let existingDraft: boolean | null = null;
   if (id !== null) {
@@ -32,9 +48,34 @@ export async function saveEventAction(id: number | null, _prev: FormState, form:
   const allowed = canSaveEvent(admin.role, { existingDraft, newDraft: Boolean(parsed.row.draft) });
   if (!allowed.ok) return { errors: {}, message: allowed.message };
 
-  const { error } = id === null ? await supabase.from("events").insert(parsed.row) : await supabase.from("events").update(parsed.row).eq("id", id);
-  if (error) return friendly(error);
+  if (id === null) {
+    // Atomic RPC allows creator (drafts) and admin/owner to set initial 0-2 coordinators on creation only.
+    const { data: rpcRes, error: rpcErr } = await supabase.rpc("create_event_with_coordinators", {
+      p_row: parsed.row,
+      p_coordinators: coordinators,
+    });
+    if (rpcErr) return friendly(rpcErr);
+    const payload = rpcRes as { ok?: boolean; code?: string; message?: string } | null;
+    if (!payload?.ok) {
+      return friendly({ code: payload?.code, message: payload?.message || "Could not create event." });
+    }
+  } else {
+    const { error } = await supabase.from("events").update(parsed.row).eq("id", id);
+    if (error) return friendly(error);
+
+    // Only CMS admins/owners may modify coordinators on an already-existing event.
+    if (can(admin.role, "manage_event_coordinators")) {
+      const { error: coordErr } = await supabase.rpc("set_event_coordinators", { p_event_id: id, p_coordinators: coordinators });
+      if (coordErr) {
+        revalidatePath("/events");
+        revalidatePath(`/events/${id}`);
+        return { errors: {}, message: `The event was saved, but its coordinators were not changed: ${coordErr.message}` };
+      }
+    }
+  }
+
   revalidatePath("/events");
+  if (id !== null) revalidatePath(`/events/${id}`);
   revalidatePath("/");
   redirect("/events?saved=1");
 }
@@ -44,20 +85,27 @@ export async function deleteEventAction(id: number, _prev: FormState, form: Form
   const supabase = await createClient();
   const { data } = await supabase.from("events").select("id, slug, draft").eq("id", id).maybeSingle();
   if (!data) return { errors: {}, message: "Not deleted: that event no longer exists, or you can't see it." };
-  const [regs, roster, checks] = await Promise.all([
+  const [regs, roster, checks, taskCount] = await Promise.all([
     supabase.from("registrations").select("id", { count: "exact", head: true }).eq("event_slug", data.slug),
     supabase.from("attendance_roster").select("event_id", { count: "exact", head: true }).eq("event_id", id),
     supabase.from("attendance_checkpoints").select("event_id", { count: "exact", head: true }).eq("event_id", id),
+    getEventTaskCount(id),
   ]);
   const check = canDeleteEvent(
     admin.role,
-    { draft: Boolean(data.draft), slug: data.slug, registrations: regs.count ?? 0, attendance: (roster.count ?? 0) + (checks.count ?? 0) },
+    {
+      draft: Boolean(data.draft),
+      slug: data.slug,
+      registrations: regs.count ?? 0,
+      attendance: (roster.count ?? 0) + (checks.count ?? 0),
+      tasks: taskCount,
+    },
     String(form.get("confirm") ?? ""),
   );
   if (!check.ok) return { errors: {}, message: check.message };
 
-  // .select() so a delete the database quietly refused (row level security) is noticed
   const { data: gone, error } = await supabase.from("events").delete().eq("id", id).select("id");
+  if (error?.code === "23503") return { errors: {}, message: "Not deleted: tasks, registrations or attendance depend on this event. Hide it instead." };
   if (error) return friendly(error);
   if (!gone?.length) return { errors: {}, message: "Not deleted: the database refused (you may not have permission)." };
   revalidatePath("/events");

@@ -20,6 +20,11 @@ const NOUN: Record<string, string> = {
   attendance_roster: "attendance roster",
   attendance_marks: "attendance mark",
   attendance_checkpoints: "attendance checkpoint",
+  tasks: "task",
+  task_profiles: "club profile",
+  event_coordinators: "event coordinator",
+  task_interests: "task interest",
+  task_updates: "task update",
 };
 const VERB: Record<string, string> = { insert: "added", update: "changed", delete: "deleted" };
 
@@ -49,29 +54,68 @@ export default async function Activity({ searchParams }: { searchParams: Promise
   const entities = [...new Set((seen ?? []).map((r) => r.entity as string))].sort();
 
   // names for the records, so an entry reads "application: Asha (25BCE0001)" rather than "#198"
-  const ids = (entity: string) => [...new Set(rows.filter((r) => r.entity === entity && r.entity_id).map((r) => Number(r.entity_id)))].filter(Number.isFinite);
+  const ids = (entity: string, extraCol?: string) => {
+    const out = new Set<number>();
+    for (const r of rows) {
+      if (r.entity === entity && r.entity_id) {
+        const n = Number(r.entity_id);
+        if (Number.isFinite(n)) out.add(n);
+      }
+      if (extraCol && r.detail && r.detail[extraCol] != null) {
+        const n = Number(r.detail[extraCol]);
+        if (Number.isFinite(n)) out.add(n);
+      }
+    }
+    return [...out];
+  };
   const names = new Map<string, string>();
-  const lookups: [string, string, (r: Record<string, unknown>) => string][] = [
-    ["applications", "id, name, reg_no", (r) => `${r.name} (${r.reg_no})`],
-    ["registrations", "id, name, reg_no", (r) => `${r.name}${r.reg_no ? ` (${r.reg_no})` : ""}`],
-    ["events", "id, title", (r) => String(r.title)],
-    ["members", "id, name", (r) => String(r.name)],
+  const profileHandles = [...new Set(
+    rows
+      .filter((r) => r.entity === "task_profiles" && r.entity_id)
+      .map((r) => String(r.entity_id).toLowerCase()),
+  )];
+  const lookups: [string, string, number[], (r: Record<string, unknown>) => string][] = [
+    ["applications", "id, name, reg_no", ids("applications"), (r) => `${r.name} (${r.reg_no})`],
+    ["registrations", "id, name, reg_no", ids("registrations"), (r) => `${r.name}${r.reg_no ? ` (${r.reg_no})` : ""}`],
+    ["events", "id, title", [...new Set([...ids("events"), ...ids("event_coordinators", "event_id")])], (r) => String(r.title)],
+    ["members", "id, name", ids("members"), (r) => String(r.name)],
+    ["tasks", "id, title", [...new Set([...ids("tasks"), ...ids("task_updates", "task_id"), ...ids("task_interests", "task_id")])], (r) => String(r.title)],
   ];
-  await Promise.all(
-    lookups.map(async ([table, cols, label]) => {
-      const list = ids(table);
+  await Promise.all([
+    ...lookups.map(async ([table, cols, list, label]) => {
       if (!list.length) return;
       const { data: found } = await supabase.from(table).select(cols).in("id", list);
       for (const r of (found ?? []) as unknown as Record<string, unknown>[]) names.set(`${table}:${r.id}`, label(r));
     }),
-  );
+    (async () => {
+      if (!profileHandles.length) return;
+      const { data: found } = await supabase
+        .from("task_profiles")
+        .select("github_username, display_name")
+        .in("github_username", profileHandles);
+      for (const r of (found ?? []) as { github_username: string; display_name: string }[]) {
+        names.set(
+          `task_profiles:${r.github_username}`,
+          r.display_name ? `${r.display_name} (@${r.github_username})` : `@${r.github_username}`,
+        );
+      }
+    })(),
+  ]);
   const nameOf = (e: Entry) => {
     if (!e.entity_id) return "";
     const known = names.get(`${e.entity}:${e.entity_id}`);
     if (known) return known;
-    const d = e.detail as Record<string, unknown> | null; // a deleted record still has its name in the log
+    const d = e.detail as Record<string, unknown> | null;
+    if ((e.entity === "task_updates" || e.entity === "task_interests") && d?.task_id) {
+      const taskLabel = names.get(`tasks:${d.task_id}`) ?? `task #${d.task_id}`;
+      return d.github_username ? `${taskLabel} (@${d.github_username})` : taskLabel;
+    }
+    if (e.entity === "event_coordinators" && d?.event_id) {
+      const evLabel = names.get(`events:${d.event_id}`) ?? `event #${d.event_id}`;
+      return d.github_username ? `@${d.github_username} (${evLabel})` : evLabel;
+    }
     if (e.action === "delete" && d && (d.name || d.title)) return `${d.name ?? d.title}${d.reg_no ? ` (${d.reg_no})` : ""}`;
-    return `#${e.entity_id}`;
+    return /^\d+$/.test(e.entity_id) ? `#${e.entity_id}` : `@${e.entity_id}`;
   };
 
   const filtered = Boolean(sp.entity || sp.id || sp.actor);
