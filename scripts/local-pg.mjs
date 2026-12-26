@@ -54,7 +54,6 @@ export const LOCAL_ANON_JWT = signLocalJwt({
 const SUPABASE_STUB_SQL = `
 create schema if not exists extensions;
 create extension if not exists pgcrypto with schema extensions;
-grant usage on schema extensions to anon, authenticated, service_role;
 
 do $$ begin
   if not exists (select 1 from pg_roles where rolname = 'anon') then create role anon nologin noinherit; end if;
@@ -66,6 +65,7 @@ do $$ begin
 end $$;
 
 grant anon, authenticated, service_role to authenticator;
+grant usage on schema extensions to anon, authenticated, service_role;
 grant usage on schema public to anon, authenticated, service_role;
 alter default privileges in schema public grant all on tables to service_role;
 alter default privileges in schema public grant select, insert, update, delete on tables to anon, authenticated;
@@ -276,6 +276,11 @@ const RESTORE_ORDER = [
   "attendance_roster",
   "attendance_marks",
   "audit_log",
+  "task_profiles",
+  "event_coordinators",
+  "tasks",
+  "task_interests",
+  "task_updates",
 ];
 
 async function applyMigrationsAndClone(backupPath) {

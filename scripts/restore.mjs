@@ -31,11 +31,21 @@ const client = new pg.Client({ connectionString: url.toString(), ssl: { rejectUn
 await client.connect();
 try {
   await client.query("begin");
+  // the task tables' guards refuse history (closed tasks, two coordinators), so restore them with triggers off
+  if (["tasks", "task_updates", "task_interests", "event_coordinators", "task_profiles"].includes(table)) {
+    await client.query("set local session_replication_role = 'replica'");
+  }
+  // restoring admins creates blank profiles, so fill those from the backup
+  const onConflict =
+    table === "task_profiles"
+      ? `on conflict (github_username) do update set display_name = excluded.display_name, department = excluded.department
+         where task_profiles.display_name = '' and task_profiles.department is null`
+      : "on conflict do nothing";
   // "overriding system value" keeps the original ids of identity columns
   const res = await client.query(
     `insert into public."${table}" overriding system value
      select * from json_populate_recordset(null::public."${table}", $1::json)
-     on conflict do nothing`,
+     ${onConflict}`,
     [JSON.stringify(rows)],
   );
   await client.query(dry ? "rollback" : "commit");
