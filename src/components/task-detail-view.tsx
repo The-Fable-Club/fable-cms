@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useMemo, useState } from "react";
+import { useActionState, useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import { EventSearchSelect } from "@/components/event-search-select";
 import { MemberSearchSelect } from "@/components/member-search-select";
@@ -96,8 +96,10 @@ function EditTaskSection({
   const [handledSaveAt, setHandledSaveAt] = useState<string | null>(null);
   const editAct = updateTaskDetailsAction.bind(null, task.id);
   const [state, action, pending] = useActionState(editAct, { ok: false, message: null, errors: {} } as DetailActionState);
+  const [transPending, startTransition] = useTransition();
+  const busy = pending || transPending;
 
-  if (state.ok && task.updated_at !== handledSaveAt && !pending) {
+  if (state.ok && task.updated_at !== handledSaveAt && !busy) {
     setHandledSaveAt(task.updated_at);
     setOpen(false);
   }
@@ -154,7 +156,15 @@ function EditTaskSection({
       )}
 
       {open && (
-        <form key={openSeq} action={action} className="mt-4 space-y-4 border-t border-ink/20 pt-4">
+        <form
+          key={openSeq}
+          onSubmit={(e) => {
+            e.preventDefault();
+            const fd = new FormData(e.currentTarget);
+            startTransition(() => action(fd));
+          }}
+          className="mt-4 space-y-4 border-t border-ink/20 pt-4"
+        >
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="block sm:col-span-2">
               <span className="font-mono text-xs uppercase tracking-widest text-ink/60">Title</span>
@@ -275,8 +285,8 @@ function EditTaskSection({
             </label>
           </div>
 
-          <button type="submit" disabled={pending} className="h-11 bg-ink px-6 text-sm font-medium text-paper hover:bg-clay-deep disabled:opacity-50">
-            {pending ? "Saving…" : "Save changes"}
+          <button type="submit" disabled={busy} className="h-11 bg-ink px-6 text-sm font-medium text-paper hover:bg-clay-deep disabled:opacity-50">
+            {busy ? "Saving…" : "Save changes"}
           </button>
         </form>
       )}

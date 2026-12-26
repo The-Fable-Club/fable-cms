@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useMemo, useState } from "react";
+import { useActionState, useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import { EventSearchSelect } from "@/components/event-search-select";
 import { MemberSearchSelect } from "@/components/member-search-select";
@@ -50,6 +50,8 @@ export function CreateTaskDrawer({
     message: null,
     errors: {},
   } as CreateTaskState);
+  const [transPending, startTransition] = useTransition();
+  const busy = pending || transPending;
 
   if (state.ok && state.createdId && state.createdId !== handledCreatedId) {
     setHandledCreatedId(state.createdId);
@@ -104,7 +106,15 @@ export function CreateTaskDrawer({
       </div>
 
       {open && (
-        <form key={formKey} action={action} className="space-y-4 border-2 border-ink bg-paper p-5">
+        <form
+          key={formKey}
+          onSubmit={(e) => {
+            e.preventDefault();
+            const fd = new FormData(e.currentTarget);
+            startTransition(() => action(fd));
+          }}
+          className="space-y-4 border-2 border-ink bg-paper p-5"
+        >
           <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-ink/20 pb-3">
             <h2 className="text-lg font-semibold">Create a task</h2>
             <span className="font-mono text-xs uppercase tracking-wider text-ink/60">
@@ -274,10 +284,10 @@ export function CreateTaskDrawer({
           <div className="flex flex-wrap items-center gap-3 border-t border-ink/20 pt-3">
             <button
               type="submit"
-              disabled={pending}
+              disabled={busy}
               className="h-11 bg-ink px-6 text-sm font-medium text-paper transition-colors hover:bg-clay-deep disabled:opacity-50"
             >
-              {pending ? "Creating…" : "Create task"}
+              {busy ? "Creating…" : "Create task"}
             </button>
             <button
               type="button"
