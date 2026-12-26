@@ -832,7 +832,7 @@ begin
   end if;
 
   if p_event_id is distinct from v_task.event_id and v_role <> 'board' then
-    if v_role = 'member' or (p_event_id is not null and not public.is_event_coordinator(p_event_id)) then
+    if v_role <> 'lead' and (p_event_id is null or not public.is_event_coordinator(p_event_id)) then
       return jsonb_build_object('ok', false, 'message', 'You cannot move this task to that event.');
     end if;
   end if;
@@ -888,6 +888,12 @@ begin
       when v_department is distinct from v_task.department then (v_department is null)
       else v_task.is_claimable
     end;
+    if v_next_suggested is null and v_prev_assignee is null and v_department is not distinct from v_task.department and not v_next_claimable then
+      -- Preserve pending suggestion when Board / Target Lead / Coordinator edits metadata without choosing an assignee.
+      if not (v_role = 'lead' and not v_is_coord and v_department is not null and v_department is distinct from v_dept) then
+        v_next_suggested := v_task.suggested_assignee;
+      end if;
+    end if;
     if v_next_claimable then
       v_next_suggested := null;
     end if;
@@ -940,6 +946,57 @@ exception when check_violation then
 end $$;
 revoke all on function public.update_task_details(bigint, text, text, text, text, text, bigint, text, date) from public, anon;
 grant execute on function public.update_task_details(bigint, text, text, text, text, text, bigint, text, date) to authenticated;
+
+create or replace function public.assign_task_buddy(
+  p_task_id bigint,
+  p_buddy   text default null
+) returns jsonb
+language plpgsql security definer set search_path = public, auth as $$
+declare
+  v_me         text := public.current_github_username();
+  v_task       public.tasks%rowtype;
+  v_buddy      text := nullif(lower(btrim(coalesce(p_buddy, ''))), '');
+  v_is_coord   boolean;
+  v_prev_buddy text;
+begin
+  if public.role_rank() < 1 or v_me is null then
+    return jsonb_build_object('ok', false, 'message', 'Sign in required.');
+  end if;
+
+  select * into v_task from public.tasks where id = p_task_id for update;
+  if v_task.id is null then
+    return jsonb_build_object('ok', false, 'message', 'Task not found.');
+  end if;
+  if v_task.status in ('done', 'cancelled') then
+    return jsonb_build_object('ok', false, 'message', 'Completed or cancelled tasks cannot be modified.');
+  end if;
+  if not public.can_manage_task_row(v_task) then
+    return jsonb_build_object('ok', false, 'message', 'You don''t have permission to manage this task.');
+  end if;
+
+  v_is_coord := v_task.event_id is not null and public.is_event_coordinator(v_task.event_id);
+  if not v_is_coord and v_task.assignee = v_me and v_task.created_by <> v_me and v_buddy is distinct from v_task.buddy then
+    return jsonb_build_object('ok', false, 'message', 'You cannot choose or change the task buddy on a task assigned to you by someone else.');
+  end if;
+
+  if v_buddy is not null and not exists (select 1 from public.task_profiles where github_username = v_buddy) then
+    return jsonb_build_object('ok', false, 'message', 'Selected task buddy is not in the CMS roster.');
+  end if;
+
+  v_prev_buddy := v_task.buddy;
+  update public.tasks
+  set buddy = v_buddy
+  where id = p_task_id
+  returning * into v_task;
+
+  if v_buddy is not null and v_buddy is distinct from v_prev_buddy then
+    delete from public.task_interests where task_id = p_task_id and kind = 'buddy';
+  end if;
+
+  return jsonb_build_object('ok', true, 'message', case when v_buddy is null then 'Buddy cleared.' else 'Assigned @' || v_buddy || ' as buddy.' end, 'task', to_jsonb(v_task));
+end $$;
+revoke all on function public.assign_task_buddy(bigint, text) from public, anon;
+grant execute on function public.assign_task_buddy(bigint, text) to authenticated;
 
 create or replace function public.toggle_task_interest(p_task_id bigint) returns jsonb
 language plpgsql security definer set search_path = public, auth as $$
@@ -1364,7 +1421,7 @@ revoke all on public.task_interests     from public, anon;
 revoke all on public.task_updates       from public, anon;
 
 revoke truncate, references, trigger on public.task_profiles      from anon, authenticated;
-revoke truncate, references, trigger on public.event_coordinators from anon, authenticated;
+revoke update, truncate, references, trigger on public.event_coordinators from anon, authenticated;
 revoke insert, update, delete, truncate, references, trigger on public.tasks          from anon, authenticated;
 revoke insert, update, delete, truncate, references, trigger on public.task_interests from anon, authenticated;
 revoke insert, update, delete, truncate, references, trigger on public.task_updates   from anon, authenticated;

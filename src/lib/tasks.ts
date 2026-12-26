@@ -429,7 +429,10 @@ export function canAssignOnTask(
     if (targetDept !== nextDepartment) {
       return { ok: false, message: "When a department is selected, the assignee must belong to that department." };
     }
-    if (canSuggestCrossDept(actor, task.event_id, nextDepartment) && task.assignee === null) {
+    if (
+      canSuggestCrossDept(actor, task.event_id, nextDepartment) &&
+      (task.assignee === null || target !== task.assignee.toLowerCase() || nextDepartment !== task.department)
+    ) {
       return { ok: false, message: "Only that department's lead, the event coordinator, or Board can approve and assign this task." };
     }
     return { ok: true };

@@ -153,6 +153,23 @@ describe.skipIf(!HAS_DB)("task manager database rules (0023)", () => {
     expect(stillTriage.rows[0].r.task.status).toBe("open");
     expect(stillTriage.rows[0].r.task.assignee).toBeNull();
     expect(stillTriage.rows[0].r.task.suggested_assignee).toBe("zz-t-ops-mem");
+    // Dept Lead CAN attach/change event on existing task; assign_task_buddy & metadata edit preserve suggested_assignee!
+    const movedEv = await as("webLead", `select public.update_task_details($1, 'Cross Dept Suggested Renamed', '', 'Operations', 'zz-t-ops-mem', null, $2, 'normal', null) r`, [crossSugId, evId]);
+    expect(movedEv.rows[0].r.ok).toBe(true);
+    expect(Number(movedEv.rows[0].r.task.event_id)).toBe(Number(evId));
+    const metaKeepSug = await as("opsLead", `select public.update_task_details($1, 'Cross Dept Suggested v2', '', 'Operations', null, null, $2, 'high', null) r`, [crossSugId, evId]);
+    expect(metaKeepSug.rows[0].r.ok).toBe(true);
+    expect(metaKeepSug.rows[0].r.task.suggested_assignee).toBe("zz-t-ops-mem");
+    const buddyKeepSug = await as("opsLead", `select public.assign_task_buddy($1, 'zz-t-web-mem') r`, [crossSugId]);
+    expect(buddyKeepSug.rows[0].r.ok).toBe(true);
+    expect(buddyKeepSug.rows[0].r.task.buddy).toBe("zz-t-web-mem");
+    expect(buddyKeepSug.rows[0].r.task.suggested_assignee).toBe("zz-t-ops-mem");
+    // Multi-event coordinator CAN move task between coordinated events, blocked from non-coordinated event:
+    await client.query(`insert into public.event_coordinators (event_id, github_username, assigned_by) values ($1, 'zz-t-coord-mem', 'live-test') on conflict do nothing`, [otherEvId]);
+    const coordTask = Number((await as("coordMem", `select public.create_task('Coord Move Task', '', null, null, null, $1, 'normal', null, null) r`, [evId])).rows[0].r.task.id);
+    const coordMoved = await as("coordMem", `select public.update_task_details($1, 'Coord Move Task', '', null, null, null, $2, 'normal', null) r`, [coordTask, otherEvId]);
+    expect(coordMoved.rows[0].r.ok).toBe(true);
+    expect(Number(coordMoved.rows[0].r.task.event_id)).toBe(Number(otherEvId));
     // Ops Lead approves suggested assignee -> moves to in_progress & clears suggested_assignee:
     const opsApproved = await as("opsLead", `select public.update_task_details($1, 'Cross Dept Suggested', '', 'Operations', 'zz-t-ops-mem', null, null, 'normal', null) r`, [crossSugId]);
     expect(opsApproved.rows[0].r.ok).toBe(true);

@@ -229,6 +229,7 @@ describe("management, review, self-close lock, reopen & immutability", () => {
     // Cross-dept triage task created by web-lead: webLead CANNOT approve/direct-assign ops-mem; opsLead & board CAN!
     expect(canDirectAssignTask(webLead, webCreatedOpsTriage, profiles)).toBe(false);
     expect(canAssignOnTask(webLead, webCreatedOpsTriage, "ops-mem", profiles).ok).toBe(false);
+    expect(canAssignOnTask(webLead, webCreatedOpsTask, "ops-lead", profiles, "Operations").ok).toBe(false);
     expect(canDirectAssignTask(opsLead, webCreatedOpsTriage, profiles)).toBe(true);
     expect(canAssignOnTask(opsLead, webCreatedOpsTriage, "ops-mem", profiles).ok).toBe(true);
     expect(canDirectAssignTask(board, webCreatedOpsTriage, profiles)).toBe(true);

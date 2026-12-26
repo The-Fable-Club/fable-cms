@@ -85,19 +85,46 @@ function EditTaskSection({
   profiles: TaskProfile[];
   events: TaskEventSummary[];
 }) {
+  const initialCrossDeptProposal = canSuggestCrossDept(actor, task.event_id, task.department) && task.assignee === null;
+  const initialAssignee = task.assignee ?? (initialCrossDeptProposal ? task.suggested_assignee ?? "" : "");
+
   const [open, setOpen] = useState(false);
+  const [openSeq, setOpenSeq] = useState(0);
   const [dept, setDept] = useState<Department | "">(task.department ?? "");
   const [eventId, setEventId] = useState(task.event_id != null ? String(task.event_id) : "");
-  const [assignee, setAssignee] = useState(task.assignee ?? task.suggested_assignee ?? "");
+  const [assignee, setAssignee] = useState(initialAssignee);
+  const [handledSaveAt, setHandledSaveAt] = useState<string | null>(null);
   const editAct = updateTaskDetailsAction.bind(null, task.id);
   const [state, action, pending] = useActionState(editAct, { ok: false, message: null, errors: {} } as DetailActionState);
+
+  if (state.ok && task.updated_at !== handledSaveAt && !pending) {
+    setHandledSaveAt(task.updated_at);
+    setOpen(false);
+  }
+
+  function handleToggle() {
+    if (!open) {
+      const cross = canSuggestCrossDept(actor, task.event_id, task.department) && task.assignee === null;
+      setDept(task.department ?? "");
+      setEventId(task.event_id != null ? String(task.event_id) : "");
+      setAssignee(task.assignee ?? (cross ? task.suggested_assignee ?? "" : ""));
+      setOpenSeq((n) => n + 1);
+      setOpen(true);
+    } else {
+      setOpen(false);
+    }
+  }
 
   const parsedEv = eventId ? Number(eventId) : null;
   const parsedDept: Department | null = dept === "" ? null : dept;
   const isCrossDeptProposal = canSuggestCrossDept(actor, parsedEv, parsedDept) && task.assignee === null;
+  const isCrossDeptLockedReassign = canSuggestCrossDept(actor, parsedEv, parsedDept) && task.assignee !== null;
   const eligibleAssignees = useMemo(
-    () => assignableProfilesFor(actor, parsedEv, profiles, parsedDept),
-    [actor, parsedEv, profiles, parsedDept],
+    () =>
+      isCrossDeptLockedReassign
+        ? profiles.filter((p) => p.github_username.toLowerCase() === task.assignee?.toLowerCase())
+        : assignableProfilesFor(actor, parsedEv, profiles, parsedDept),
+    [actor, parsedEv, profiles, parsedDept, isCrossDeptLockedReassign, task.assignee],
   );
   const effectiveAssignee = eligibleAssignees.some((p) => p.github_username.toLowerCase() === assignee.toLowerCase())
     ? assignee
@@ -105,6 +132,7 @@ function EditTaskSection({
   const allowBuddyChange = canChangeBuddy(actor, task);
   const canPickGeneral = actor.taskRole === "board" || actor.taskRole === "lead";
   const selectableEvents = canPickGeneral ? events : events.filter((e) => actor.coordinatedEventIds.includes(e.id));
+  const fieldErr = state.errors ?? {};
 
   return (
     <section className="border-2 border-ink/40 bg-paper p-4">
@@ -112,7 +140,7 @@ function EditTaskSection({
         <h2 className="font-mono text-xs uppercase tracking-widest text-ink/70">Task settings &amp; assignment</h2>
         <button
           type="button"
-          onClick={() => setOpen((o) => !o)}
+          onClick={handleToggle}
           className="h-9 border-2 border-ink px-3 text-xs font-medium hover:bg-ink hover:text-paper"
         >
           {open ? "Close editor" : "Edit task"}
@@ -126,15 +154,25 @@ function EditTaskSection({
       )}
 
       {open && (
-        <form action={action} className="mt-4 space-y-4 border-t border-ink/20 pt-4">
+        <form key={openSeq} action={action} className="mt-4 space-y-4 border-t border-ink/20 pt-4">
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="block sm:col-span-2">
               <span className="font-mono text-xs uppercase tracking-widest text-ink/60">Title</span>
-              <input name="title" defaultValue={task.title} required minLength={3} maxLength={160} className="mt-1 h-11 w-full border-2 border-ink bg-paper px-3 text-sm" />
+              <input
+                name="title"
+                defaultValue={task.title}
+                required
+                minLength={3}
+                maxLength={160}
+                aria-invalid={fieldErr.title ? true : undefined}
+                className="mt-1 h-11 w-full border-2 border-ink bg-paper px-3 text-sm"
+              />
+              {fieldErr.title && <span className="mt-1 block text-xs text-clay-deep">{fieldErr.title}</span>}
             </label>
 
             <div>
               <EventSearchSelect
+                key={`edit-event-${openSeq}`}
                 name="event_id"
                 label="Event"
                 events={selectableEvents}
@@ -142,11 +180,17 @@ function EditTaskSection({
                 allowGeneral={canPickGeneral}
                 onValueChange={setEventId}
               />
+              {fieldErr.event_id && <span className="mt-1 block text-xs text-clay-deep">{fieldErr.event_id}</span>}
             </div>
 
             <label className="block">
               <span className="font-mono text-xs uppercase tracking-widest text-ink/60">Department</span>
-              <select name="department" value={dept} onChange={(e) => setDept(e.target.value as Department | "")} className="mt-1 h-11 w-full border-2 border-ink bg-paper px-2 text-sm">
+              <select
+                name="department"
+                value={dept}
+                onChange={(e) => setDept(e.target.value as Department | "")}
+                className="mt-1 h-11 w-full border-2 border-ink bg-paper px-2 text-sm"
+              >
                 <option value="">Club-wide (any department)</option>
                 {DEPARTMENTS.map((d) => (
                   <option key={d} value={d}>
@@ -154,11 +198,12 @@ function EditTaskSection({
                   </option>
                 ))}
               </select>
+              {fieldErr.department && <span className="mt-1 block text-xs text-clay-deep">{fieldErr.department}</span>}
             </label>
 
             <div>
               <MemberSearchSelect
-                key={`edit-assignee-${eventId}-${dept}-${eligibleAssignees.length}`}
+                key={`edit-assignee-${openSeq}-${eventId}-${dept}-${eligibleAssignees.length}`}
                 name="assignee"
                 label={isCrossDeptProposal ? "Suggested assignee (pending Dept Lead)" : "Assignee"}
                 profiles={eligibleAssignees}
@@ -168,10 +213,17 @@ function EditTaskSection({
                 placeholder={dept ? `Search ${dept} members & leads…` : "Search anyone in club…"}
                 onValueChange={setAssignee}
               />
+              {isCrossDeptLockedReassign && (
+                <p className="mt-1 text-[0.7rem] text-ink/60">
+                  Only {parsedDept}&apos;s Lead, Event Coordinator, or Board can reassign directly (you can un-assign to return it to triage).
+                </p>
+              )}
+              {fieldErr.assignee && <span className="mt-1 block text-xs text-clay-deep">{fieldErr.assignee}</span>}
             </div>
 
             <div>
               <MemberSearchSelect
+                key={`edit-buddy-${openSeq}-${task.buddy ?? ""}`}
                 name="buddy"
                 label="Task buddy"
                 profiles={profiles}
@@ -182,6 +234,7 @@ function EditTaskSection({
               {!allowBuddyChange && (
                 <p className="mt-1 text-[0.7rem] text-ink/60">Only the assigner/Board or event coordinator can change the buddy on a task assigned to you.</p>
               )}
+              {fieldErr.buddy && <span className="mt-1 block text-xs text-clay-deep">{fieldErr.buddy}</span>}
             </div>
 
             <label className="block">
@@ -193,16 +246,32 @@ function EditTaskSection({
                   </option>
                 ))}
               </select>
+              {fieldErr.priority && <span className="mt-1 block text-xs text-clay-deep">{fieldErr.priority}</span>}
             </label>
 
             <label className="block">
               <span className="font-mono text-xs uppercase tracking-widest text-ink/60">Due date</span>
-              <input type="date" name="due_date" defaultValue={task.due_date ?? ""} className="mt-1 h-11 w-full border-2 border-ink bg-paper px-3 text-sm" />
+              <input
+                type="date"
+                name="due_date"
+                defaultValue={task.due_date ?? ""}
+                aria-invalid={fieldErr.due_date ? true : undefined}
+                className="mt-1 h-11 w-full border-2 border-ink bg-paper px-3 text-sm"
+              />
+              {fieldErr.due_date && <span className="mt-1 block text-xs text-clay-deep">{fieldErr.due_date}</span>}
             </label>
 
             <label className="block sm:col-span-2">
               <span className="font-mono text-xs uppercase tracking-widest text-ink/60">Description</span>
-              <textarea name="description" defaultValue={task.description} rows={3} maxLength={4000} className="mt-1 w-full border-2 border-ink bg-paper p-3 text-sm" />
+              <textarea
+                name="description"
+                defaultValue={task.description}
+                rows={3}
+                maxLength={4000}
+                aria-invalid={fieldErr.description ? true : undefined}
+                className="mt-1 w-full border-2 border-ink bg-paper p-3 text-sm"
+              />
+              {fieldErr.description && <span className="mt-1 block text-xs text-clay-deep">{fieldErr.description}</span>}
             </label>
           </div>
 
@@ -550,15 +619,7 @@ export function TaskDetailView({
         </form>
       )}
 
-      {manageAllowed && (
-        <EditTaskSection
-          key={`${task.updated_at}-${task.assignee ?? ""}-${task.suggested_assignee ?? ""}`}
-          task={task}
-          actor={actor}
-          profiles={profiles}
-          events={events}
-        />
-      )}
+      {manageAllowed && <EditTaskSection task={task} actor={actor} profiles={profiles} events={events} />}
 
       {/* Tracker Notes & Updates Timeline (newest first) */}
       <section className="space-y-4 border-2 border-ink bg-paper p-5">

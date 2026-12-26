@@ -175,19 +175,9 @@ export async function assignBuddyAction(
   if (!buddy) return { ok: false, message: "Pick a member to assign as buddy." };
 
   const supabase = await createClient();
-  const { data: taskRow, error: fetchErr } = await supabase.from("tasks").select("*").eq("id", taskId).maybeSingle();
-  if (fetchErr || !taskRow) return { ok: false, message: "Task not found or not visible." };
-
-  const { data, error } = await supabase.rpc("update_task_details", {
+  const { data, error } = await supabase.rpc("assign_task_buddy", {
     p_task_id: taskId,
-    p_title: String(taskRow.title),
-    p_description: String(taskRow.description ?? ""),
-    p_department: (taskRow.department as string | null) ?? null,
-    p_assignee: (taskRow.assignee as string | null) ?? null,
     p_buddy: buddy,
-    p_event_id: taskRow.event_id != null ? Number(taskRow.event_id) : null,
-    p_priority: String(taskRow.priority ?? "normal"),
-    p_due_date: taskRow.due_date ? String(taskRow.due_date).slice(0, 10) : null,
   });
   if (error) return { ok: false, message: error.message };
   const payload = data as { ok?: boolean; message?: string } | null;

@@ -80,20 +80,23 @@ export function useDropdownKeyboard({
   }
 
   function handleMenuKeyDown(e: React.KeyboardEvent) {
-    if (!open || count === 0) return;
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      setRawIdx((activeIdx + 1) % count);
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      setRawIdx((activeIdx - 1 + count) % count);
-    } else if (e.key === "Enter") {
+    if (!open) return;
+    if (e.key === "Enter") {
       const target = e.target as HTMLElement | null;
       if (target?.dataset.dropdownAction === "true") return;
       e.preventDefault();
       if (activeIdx >= 0 && activeIdx < count) {
         onSelectIndex(activeIdx);
       }
+      return;
+    }
+    if (count === 0) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setRawIdx((activeIdx + 1) % count);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setRawIdx((activeIdx - 1 + count) % count);
     }
   }
 
