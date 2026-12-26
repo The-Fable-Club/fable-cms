@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
+import { useDropdownKeyboard } from "@/components/use-dropdown-keyboard";
 import { TASK_ROLE_LABEL, type TaskProfile } from "@/lib/tasks";
 
 type Props = {
@@ -12,13 +13,15 @@ type Props = {
   placeholder?: string;
   disabled?: boolean;
   exclude?: readonly string[];
+  /** Optional map of lowercase `github_username` -> small muted reason shown while greyed out & non-clickable. */
+  disabledReasons?: ReadonlyMap<string, string>;
   resetOnPick?: boolean;
   onValueChange?: (username: string) => void;
 };
 
 /**
  * Accessible searchable dropdown listing CMS members from `task_profiles`.
- * Posts the selected lowercase `github_username` (or "") via a hidden input.
+ * Supports mouse, typing search, and ArrowDown / ArrowUp / Enter / Escape keyboard navigation.
  */
 export function MemberSearchSelect({
   name,
@@ -29,28 +32,37 @@ export function MemberSearchSelect({
   placeholder = "Search by name, @username, or department…",
   disabled = false,
   exclude = [],
+  disabledReasons,
   resetOnPick = false,
   onValueChange,
 }: Props) {
   const inputId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-
-  const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [value, setValue] = useState(defaultValue.toLowerCase());
 
   const excludeSet = useMemo(() => new Set(exclude.map((x) => x.toLowerCase())), [exclude]);
 
-  const available = useMemo(
-    () => profiles.filter((p) => !excludeSet.has(p.github_username.toLowerCase())),
-    [profiles, excludeSet],
+  const sortedProfiles = useMemo(
+    () =>
+      [...profiles].sort((a, b) => {
+        const na = a.display_name.trim() || a.github_username;
+        const nb = b.display_name.trim() || b.github_username;
+        return na.localeCompare(nb, undefined, { sensitivity: "base" }) || a.github_username.localeCompare(b.github_username);
+      }),
+    [profiles],
   );
 
-  // If the current value disappears from selectable profiles (e.g. lead switched event), reset cleanly.
+  const available = useMemo(
+    () => sortedProfiles.filter((p) => !excludeSet.has(p.github_username.toLowerCase())),
+    [sortedProfiles, excludeSet],
+  );
+
   const selectedProfile = useMemo(
-    () => profiles.find((p) => p.github_username.toLowerCase() === value) ?? null,
-    [profiles, value],
+    () => sortedProfiles.find((p) => p.github_username.toLowerCase() === value) ?? null,
+    [sortedProfiles, value],
   );
 
   const filtered = useMemo(() => {
@@ -62,36 +74,41 @@ export function MemberSearchSelect({
     );
   }, [available, query]);
 
-  useEffect(() => {
-    if (open) {
-      // Focus search box when dropdown opens
-      requestAnimationFrame(() => searchRef.current?.focus());
+  const selectableValues = useMemo(() => {
+    const items: string[] = [];
+    if (emptyLabel !== undefined) items.push("");
+    for (const p of filtered) {
+      const u = p.github_username.toLowerCase();
+      if (!disabledReasons?.has(u)) items.push(u);
     }
-  }, [open]);
+    return items;
+  }, [emptyLabel, filtered, disabledReasons]);
 
-  useEffect(() => {
-    if (!open) return;
-    function onDocMouseDown(e: MouseEvent) {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    }
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") setOpen(false);
-    }
-    document.addEventListener("mousedown", onDocMouseDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onDocMouseDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open]);
+  const selectableIdxByValue = useMemo(() => {
+    const map = new Map<string, number>();
+    selectableValues.forEach((v, idx) => map.set(v, idx));
+    return map;
+  }, [selectableValues]);
+
+  const { open, setOpen, activeIdx, setRawIdx, toggleMenu, handleTriggerKeyDown, handleMenuKeyDown } =
+    useDropdownKeyboard({
+      rootRef,
+      triggerRef,
+      searchRef,
+      count: selectableValues.length,
+      onSelectIndex: (idx) => {
+        const chosen = selectableValues[idx];
+        if (chosen !== undefined) pick(chosen);
+      },
+    });
 
   function pick(next: string) {
     const clean = next.toLowerCase();
+    if (clean && disabledReasons?.has(clean)) return;
     setValue(resetOnPick ? "" : clean);
     setOpen(false);
     setQuery("");
+    setRawIdx(0);
     onValueChange?.(clean);
   }
 
@@ -100,7 +117,7 @@ export function MemberSearchSelect({
     : emptyLabel ?? "Select a member…";
 
   return (
-    <div ref={rootRef} className="relative">
+    <div ref={rootRef} className="relative" onKeyDown={handleMenuKeyDown}>
       {label && (
         <label htmlFor={inputId} className="block font-mono text-xs uppercase tracking-widest text-ink/60">
           {label}
@@ -108,12 +125,14 @@ export function MemberSearchSelect({
       )}
       <input type="hidden" name={name} value={value} />
       <button
+        ref={triggerRef}
         id={inputId}
         type="button"
         disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => toggleMenu(0)}
+        onKeyDown={handleTriggerKeyDown}
         className="mt-1 flex h-11 w-full items-center justify-between gap-2 border-2 border-ink bg-paper px-3 text-left text-sm disabled:cursor-not-allowed disabled:opacity-50"
       >
         <span className={`truncate ${selectedProfile ? "text-ink" : "text-ink/60"}`}>{buttonText}</span>
@@ -129,42 +148,94 @@ export function MemberSearchSelect({
               ref={searchRef}
               type="search"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setRawIdx(0);
+              }}
               placeholder={placeholder}
               aria-label="Search members"
               className="h-9 w-full border-2 border-ink bg-paper px-2.5 text-sm outline-none focus:border-clay-deep"
             />
           </div>
           <ul role="listbox" className="max-h-60 overflow-y-auto divide-y divide-ink/15 text-sm">
-            {emptyLabel !== undefined && (
-              <li role="option" aria-selected={value === ""}>
-                <button
-                  type="button"
-                  onClick={() => pick("")}
-                  className={`flex w-full items-center justify-between px-3 py-2 text-left hover:bg-paper-raised ${value === "" ? "bg-ink text-paper hover:bg-ink" : ""}`}
-                >
-                  <span>{emptyLabel}</span>
-                </button>
-              </li>
-            )}
-            {filtered.map((p) => {
-              const isSelected = value === p.github_username.toLowerCase();
+            {emptyLabel !== undefined && (() => {
+              const idx = selectableIdxByValue.get("") ?? -1;
+              const isHighlighted = idx >= 0 && idx === activeIdx;
               return (
-                <li key={p.github_username} role="option" aria-selected={isSelected}>
+                <li role="option" aria-selected={value === ""}>
                   <button
                     type="button"
+                    data-dropdown-active={isHighlighted ? "true" : undefined}
+                    onMouseEnter={() => {
+                      if (idx >= 0) setRawIdx(idx);
+                    }}
+                    onClick={() => pick("")}
+                    className={`flex w-full items-center justify-between px-3 py-2 text-left transition-colors ${
+                      value === ""
+                        ? isHighlighted
+                          ? "bg-clay-deep text-paper"
+                          : "bg-ink text-paper"
+                        : isHighlighted
+                          ? "bg-paper-raised ring-2 ring-inset ring-ink"
+                          : "hover:bg-paper-raised"
+                    }`}
+                  >
+                    <span>{emptyLabel}</span>
+                  </button>
+                </li>
+              );
+            })()}
+            {filtered.map((p) => {
+              const uname = p.github_username.toLowerCase();
+              const blockedReason = disabledReasons?.get(uname) ?? null;
+              const isSelected = value === uname;
+              const navIdx = selectableIdxByValue.get(uname) ?? -1;
+              const isHighlighted = !blockedReason && navIdx >= 0 && navIdx === activeIdx;
+
+              return (
+                <li key={p.github_username} role="option" aria-selected={isSelected} aria-disabled={blockedReason ? true : undefined}>
+                  <button
+                    type="button"
+                    disabled={Boolean(blockedReason)}
+                    data-dropdown-active={isHighlighted ? "true" : undefined}
+                    onMouseEnter={() => {
+                      if (navIdx >= 0) setRawIdx(navIdx);
+                    }}
                     onClick={() => pick(p.github_username)}
-                    className={`flex w-full flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 px-3 py-2 text-left transition-colors hover:bg-paper-raised ${isSelected ? "bg-ink text-paper hover:bg-ink" : ""}`}
+                    className={`flex w-full flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 px-3 py-2 text-left transition-colors ${
+                      blockedReason
+                        ? "cursor-not-allowed bg-paper-raised/70 text-ink/45"
+                        : isSelected
+                          ? isHighlighted
+                            ? "bg-clay-deep text-paper"
+                            : "bg-ink text-paper"
+                          : isHighlighted
+                            ? "bg-paper-raised ring-2 ring-inset ring-ink"
+                            : "hover:bg-paper-raised"
+                    }`}
                   >
                     <span className="min-w-0 font-medium">
                       {p.display_name || `@${p.github_username}`}
                       {p.display_name && (
-                        <span className={`ml-1.5 font-mono text-xs ${isSelected ? "text-paper/70" : "text-ink/50"}`}>
+                        <span
+                          className={`ml-1.5 font-mono text-xs ${
+                            blockedReason ? "text-ink/40" : isSelected ? "text-paper/70" : "text-ink/50"
+                          }`}
+                        >
                           @{p.github_username}
                         </span>
                       )}
+                      {blockedReason && (
+                        <span className="block text-[0.7rem] font-normal italic text-ink/60">
+                          {blockedReason}
+                        </span>
+                      )}
                     </span>
-                    <span className={`font-mono text-[0.65rem] uppercase tracking-wider ${isSelected ? "text-paper/80" : "text-ink/60"}`}>
+                    <span
+                      className={`font-mono text-[0.65rem] uppercase tracking-wider ${
+                        blockedReason ? "text-ink/40" : isSelected ? "text-paper/80" : "text-ink/60"
+                      }`}
+                    >
                       {p.department ?? TASK_ROLE_LABEL[p.task_role]}
                     </span>
                   </button>
@@ -172,7 +243,7 @@ export function MemberSearchSelect({
               );
             })}
             {filtered.length === 0 && (
-              <li className="px-3 py-3 text-xs text-ink/60">No matching members found.</li>
+              <li className="px-3 py-3 text-xs text-ink/60">No members match &ldquo;{query}&rdquo;.</li>
             )}
           </ul>
         </div>

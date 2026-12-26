@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { monthLabel } from "@/lib/event-logic";
 import { can, type Role } from "@/lib/roles";
@@ -31,6 +31,12 @@ const blank: Omit<EventRow, "id"> = {
 
 export function EventForm({ action, event, author, role, profiles = [], initialCoordinators = [] }: Props) {
   const [state, formAction, pending] = useActionState(action, { errors: {} } as FormState);
+  const topAlertRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (!pending && state.message) {
+      topAlertRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [pending, state]);
   const isNew = event === null;
   const canEditCoordinators = isNew ? can(role, "edit_draft_events") : can(role, "manage_event_coordinators");
   const e = event ?? blank;
@@ -45,7 +51,7 @@ export function EventForm({ action, event, author, role, profiles = [], initialC
   return (
     <form action={formAction} className="space-y-6">
       {state.message && (
-        <p role="alert" className="border-2 border-clay-deep p-3 text-sm">
+        <p ref={topAlertRef} role="alert" className="border-2 border-clay-deep bg-paper p-3 text-sm text-clay-deep">
           {state.message}
         </p>
       )}
@@ -256,6 +262,8 @@ export function EventForm({ action, event, author, role, profiles = [], initialC
         initialUsernames={initialCoordinators}
         canEdit={canEditCoordinators}
         isNew={isNew}
+        canAssignSelf={can(role, "manage_event_coordinators")}
+        currentUsername={author}
         error={err.coordinators}
       />
 
@@ -293,6 +301,17 @@ export function EventForm({ action, event, author, role, profiles = [], initialC
         <input type="checkbox" name="archived" defaultChecked={e.archived} className="size-5 accent-[var(--color-clay-deep)]" />
         <span className="text-sm">Hide this event from the site (archive). Nothing is deleted.</span>
       </label>
+
+      {state.message && (
+        <div role="alert" className="border-2 border-clay-deep bg-paper p-3 text-sm text-clay-deep">
+          <p className="font-medium">{state.message}</p>
+          {Object.keys(err).length > 0 && (
+            <p className="mt-1 text-xs text-ink/80">
+              Fields to check: {Object.entries(err).map(([k, v]) => `${k} (${v})`).join(" · ")}
+            </p>
+          )}
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center gap-4 border-t-2 border-ink pt-6">
         <button type="submit" disabled={pending} className="h-11 bg-ink px-6 font-medium text-paper transition-colors hover:bg-clay-deep disabled:opacity-50">

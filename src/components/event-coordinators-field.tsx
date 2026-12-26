@@ -15,24 +15,33 @@ export function EventCoordinatorsField({
   initialUsernames,
   canEdit,
   isNew,
+  canAssignSelf,
+  currentUsername,
   error,
 }: {
   profiles: TaskProfile[];
   initialUsernames: string[];
   canEdit: boolean;
   isNew: boolean;
+  canAssignSelf: boolean;
+  currentUsername: string;
   error?: string;
 }) {
+  const meLower = currentUsername.toLowerCase();
   const [selected, setSelected] = useState<string[]>(() =>
     [...new Set(initialUsernames.map((u) => u.toLowerCase()))].slice(0, MAX_EVENT_COORDINATORS),
   );
 
   const byUsername = new Map(profiles.map((p) => [p.github_username.toLowerCase(), p]));
   const full = selected.length >= MAX_EVENT_COORDINATORS;
+  const disabledReasons = canAssignSelf
+    ? undefined
+    : new Map<string, string>([[meLower, "You cannot put yourself"]]);
 
   function addCoordinator(username: string) {
     const clean = username.trim().toLowerCase();
     if (!clean || selected.includes(clean) || selected.length >= MAX_EVENT_COORDINATORS) return;
+    if (!canAssignSelf && clean === meLower) return;
     setSelected((prev) => [...prev, clean]);
   }
 
@@ -49,7 +58,9 @@ export function EventCoordinatorsField({
       <p className="text-xs text-ink/60">
         {canEdit
           ? isNew
-            ? "Optional. Assign up to 2 event coordinators who can create, assign, review, and manage tasks across all departments for this event. (CMS only — never shown on the public site.)"
+            ? canAssignSelf
+              ? "Optional. Assign up to 2 event coordinators who can create, assign, review, and manage tasks across all departments for this event. (CMS only — never shown on the public site.)"
+              : "Optional. Assign up to 2 teammates as event coordinators (non-admins/non-owners cannot add themselves). (CMS only — never shown on the public site.)"
             : "Up to 2 event coordinators can create, assign, review, and manage tasks across all departments for this event. Changes save when you click Save below. (CMS only.)"
           : "Read-only: only CMS Admins and Owners can modify event coordinators on an existing event."}
       </p>
@@ -97,6 +108,7 @@ export function EventCoordinatorsField({
           label={full ? "Coordinator limit reached (2/2)" : "Add coordinator"}
           profiles={profiles}
           exclude={selected}
+          disabledReasons={disabledReasons}
           disabled={full}
           resetOnPick
           placeholder="Search CMS members by name, @handle, or department…"

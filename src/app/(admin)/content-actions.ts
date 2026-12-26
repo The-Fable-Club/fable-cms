@@ -32,6 +32,12 @@ export async function saveEventAction(id: number | null, _prev: FormState, form:
       message: "Not saved: please fix the highlighted fields.",
     };
   }
+  if (!can(admin.role, "manage_event_coordinators") && coordinators.includes(admin.username.toLowerCase())) {
+    return {
+      errors: { coordinators: "Only CMS Admins and Owners can add themselves as an event coordinator." },
+      message: "Not saved: please fix the highlighted fields.",
+    };
+  }
 
   const supabase = await createClient();
   let existingDraft: boolean | null = null;
