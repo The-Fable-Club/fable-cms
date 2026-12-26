@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { startTransition, useActionState, useEffect, useRef, useState } from "react";
 import { ROLE_INFO, type Role } from "@/lib/roles";
 import { DEPARTMENTS } from "@/lib/tasks";
 import { addAdminAction, type AdminsState } from "@/app/(admin)/admins/actions";
@@ -9,10 +9,25 @@ import { addAdminAction, type AdminsState } from "@/app/(admin)/admins/actions";
 export function AddAdminForm({ roles, isOwner }: { roles: Role[]; isOwner: boolean }) {
   const [state, action, pending] = useActionState(addAdminAction, { message: null, ok: false } as AdminsState);
   const [selectedRole, setSelectedRole] = useState<Role>("member");
+  const formRef = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    if (!state.ok) return;
+    for (const name of ["display_name", "username"]) {
+      const input = formRef.current?.elements.namedItem(name);
+      if (input instanceof HTMLInputElement) input.value = "";
+    }
+  }, [state]);
   const canPickBoard = isOwner && (selectedRole === "admin" || selectedRole === "owner");
 
   return (
-    <form action={action} className="flex flex-wrap items-end gap-3 border-2 border-ink p-4">
+    <form
+      ref={formRef}
+      onSubmit={(e) => {
+        e.preventDefault();
+        const data = new FormData(e.currentTarget);
+        startTransition(() => action(data));
+      }}
+      className="flex flex-wrap items-end gap-3 border-2 border-ink p-4">
       <label className="block min-w-40 flex-1">
         <span className="font-mono text-xs uppercase tracking-widest text-ink/60">Name</span>
         <input

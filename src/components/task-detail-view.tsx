@@ -128,9 +128,16 @@ function EditTaskSection({
         : assignableProfilesFor(actor, parsedEv, profiles, parsedDept),
     [actor, parsedEv, profiles, parsedDept, isCrossDeptLockedReassign, task.assignee],
   );
-  const effectiveAssignee = eligibleAssignees.some((p) => p.github_username.toLowerCase() === assignee.toLowerCase())
-    ? assignee
-    : "";
+  // The current assignee stays selected while the department is unchanged, even if this person could not pick them afresh.
+  const current = parsedDept === task.department ? task.assignee?.toLowerCase() : undefined;
+  const pickerProfiles =
+    current && !eligibleAssignees.some((p) => p.github_username.toLowerCase() === current)
+      ? [...eligibleAssignees, ...profiles.filter((p) => p.github_username.toLowerCase() === current)]
+      : eligibleAssignees;
+  const effectiveAssignee =
+    assignee.toLowerCase() === current || eligibleAssignees.some((p) => p.github_username.toLowerCase() === assignee.toLowerCase())
+      ? assignee
+      : "";
   const allowBuddyChange = canChangeBuddy(actor, task);
   const canPickGeneral = actor.taskRole === "board" || actor.taskRole === "lead";
   const selectableEvents = canPickGeneral ? events : events.filter((e) => actor.coordinatedEventIds.includes(e.id));
@@ -216,7 +223,7 @@ function EditTaskSection({
                 key={`edit-assignee-${openSeq}-${eventId}-${dept}-${eligibleAssignees.length}`}
                 name="assignee"
                 label={isCrossDeptProposal ? "Suggested assignee (pending Dept Lead)" : "Assignee"}
-                profiles={eligibleAssignees}
+                profiles={pickerProfiles}
                 defaultValue={effectiveAssignee}
                 disabled={eligibleAssignees.length === 0}
                 emptyLabel={dept ? `Unassigned (${dept} triage)` : "Unassigned (open pool)"}
@@ -605,7 +612,10 @@ export function TaskDetailView({
             <span className="text-xs text-ink/70">
               Note / feedback {decisions.includes("request_changes") ? "(required for Request changes; optional otherwise)" : "(optional)"}
             </span>
-            <input name="note" maxLength={500} placeholder="Short review comment or reason…" className="mt-1 h-10 w-full border-2 border-ink bg-paper px-3 text-sm" />
+            <input name="note" maxLength={500} placeholder="Short review comment or reason…"
+              // Enter would press the first button, which closes or cancels the task
+              onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }}
+              className="mt-1 h-10 w-full border-2 border-ink bg-paper px-3 text-sm" />
           </label>
           <div className="flex flex-wrap gap-2">
             {decisions.map((d) => (

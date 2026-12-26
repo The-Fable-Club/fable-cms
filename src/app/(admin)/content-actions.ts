@@ -14,7 +14,6 @@ import type { FormState } from "./form-state";
 type DbError = { code?: string; message: string } | null;
 function friendly(error: NonNullable<DbError>): FormState {
   if (error.code === "23505") return { errors: { slug: "That web address is already used. Pick another." }, message: "Not saved: that web address is already used." };
-  if (error.code === "23503") return { errors: {}, message: "Cannot delete this record because other records (such as tasks, registrations, or attendance) depend on it. Hide it instead." };
   if (error.code === "42501") return { errors: {}, message: "You don't have permission to do that." };
   if (error.code === "23514") return { errors: {}, message: `Not saved: a value was rejected by the database (${error.message}).` };
   return { errors: {}, message: `Not saved: ${error.message}` };
@@ -66,30 +65,11 @@ export async function saveEventAction(id: number | null, _prev: FormState, form:
 
     // Only CMS admins/owners may modify coordinators on an already-existing event.
     if (can(admin.role, "manage_event_coordinators")) {
-      const { data: curRows, error: curErr } = await supabase
-        .from("event_coordinators")
-        .select("github_username")
-        .eq("event_id", id);
-      if (curErr) return friendly(curErr);
-
-      const current = new Set((curRows ?? []).map((r) => String(r.github_username).toLowerCase()));
-      const desired = new Set(coordinators);
-      const toRemove = [...current].filter((u) => !desired.has(u));
-      const toAdd = [...desired].filter((u) => !current.has(u));
-
-      if (toRemove.length > 0) {
-        const { error: delErr } = await supabase
-          .from("event_coordinators")
-          .delete()
-          .eq("event_id", id)
-          .in("github_username", toRemove);
-        if (delErr) return friendly(delErr);
-      }
-      if (toAdd.length > 0) {
-        const { error: insErr } = await supabase
-          .from("event_coordinators")
-          .insert(toAdd.map((u) => ({ event_id: id, github_username: u, assigned_by: admin.username })));
-        if (insErr) return friendly(insErr);
+      const { error: coordErr } = await supabase.rpc("set_event_coordinators", { p_event_id: id, p_coordinators: coordinators });
+      if (coordErr) {
+        revalidatePath("/events");
+        revalidatePath(`/events/${id}`);
+        return { errors: {}, message: `The event was saved, but its coordinators were not changed: ${coordErr.message}` };
       }
     }
   }
@@ -125,6 +105,7 @@ export async function deleteEventAction(id: number, _prev: FormState, form: Form
   if (!check.ok) return { errors: {}, message: check.message };
 
   const { data: gone, error } = await supabase.from("events").delete().eq("id", id).select("id");
+  if (error?.code === "23503") return { errors: {}, message: "Not deleted: tasks, registrations or attendance depend on this event. Hide it instead." };
   if (error) return friendly(error);
   if (!gone?.length) return { errors: {}, message: "Not deleted: the database refused (you may not have permission)." };
   revalidatePath("/events");

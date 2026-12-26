@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useMemo, useState } from "react";
+import { startTransition, useActionState, useMemo, useState } from "react";
 import { ROLES, ROLE_INFO, type Role } from "@/lib/roles";
 import { DEPARTMENTS, TASK_ROLE_LABEL, taskRoleFor, type ClubDivision, type TaskRole } from "@/lib/tasks";
 import { removeAdminAction, savePeopleBatchAction, type AdminsState } from "@/app/(admin)/admins/actions";
@@ -145,7 +145,14 @@ export function PeopleList({
       </div>
 
       {/* Standalone batch form linked to every row select via HTML `form` attribute (avoids nested forms with Remove). */}
-      <form id={BATCH_FORM_ID} action={batchAction} />
+      <form
+        id={BATCH_FORM_ID}
+        onSubmit={(e) => {
+          e.preventDefault();
+          const data = new FormData(e.currentTarget);
+          startTransition(() => batchAction(data));
+        }}
+      />
 
       <ul className="divide-y-2 divide-ink border-y-2 border-ink">
         {rows.map((r) => {

@@ -114,7 +114,9 @@ export function MemberSearchSelect({
 
   const buttonText = selectedProfile
     ? `${selectedProfile.display_name || `@${selectedProfile.github_username}`}${selectedProfile.department ? ` · ${selectedProfile.department}` : selectedProfile.task_role === "board" ? " · Board" : ""}`
-    : emptyLabel ?? "Select a member…";
+    : value
+      ? `@${value} (no longer in the list)`
+      : emptyLabel ?? "Select a member…";
 
   return (
     <div ref={rootRef} className="relative" onKeyDown={handleMenuKeyDown}>
