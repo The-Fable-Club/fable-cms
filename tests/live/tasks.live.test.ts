@@ -395,4 +395,88 @@ describe.skipIf(!HAS_DB)("task manager database rules (0023)", () => {
       await Promise.all([c1.end(), c2.end()]);
     }
   });
+
+  it("enforces import_tasks_batch (Board-only guard, partial commit, exact duplicate rollback, and cancelled reopen conflict lock)", async () => {
+    // Make zz-t-web-lead also coordinate evId to verify the 0024 create_task not v_is_coord club-wide fix
+    await client.query(`insert into public.event_coordinators (event_id, github_username, assigned_by) values ($1, 'zz-t-web-lead', 'live-test') on conflict do nothing`, [evId]);
+    const coordClubWideCreate = await as(
+      "webLead",
+      `select public.create_task('Club Wide Coord Lead Single', '', null, 'zz-t-ops-mem', null, $1, 'normal', '2027-02-06', null) r`,
+      [evId],
+    );
+    expect(coordClubWideCreate.rows[0].r.ok).toBe(true);
+
+    // Mass import is currently restricted to Board members only
+    expect((await as("webLead", `select public.import_tasks_batch('[]'::jsonb) r`)).rows[0].r).toEqual({
+      ok: false,
+      message: "Only Board members can mass-import tasks right now.",
+    });
+    expect((await as("coordMem", `select public.import_tasks_batch('[]'::jsonb) r`)).rows[0].r).toEqual({
+      ok: false,
+      message: "Only Board members can mass-import tasks right now.",
+    });
+
+    const batch = [
+      { row_number: 2, title: "Batch  Valid   Open", description: "First", department: "Web Development", assignee: "zz-t-web-mem", buddy: null, event_id: evId, priority: "high", due_date: "2027-02-01", is_claimable: null },
+      // Same details except event_id = otherEvId -> NOT a duplicate!
+      { row_number: 3, title: "Batch Valid Open", description: "Other event", department: "Web Development", assignee: "zz-t-web-mem", buddy: null, event_id: otherEvId, priority: "high", due_date: "2027-02-01", is_claimable: null },
+      // Exact intra-batch duplicate of row 2 -> skipped cleanly without aborting other rows
+      { row_number: 4, title: "Batch Valid Open", description: "Dup", department: "Web Development", assignee: "zz-t-web-mem", buddy: null, event_id: evId, priority: "high", due_date: "2027-02-01", is_claimable: null },
+      // Board creating unassigned dept task starts open in dept triage (not directly claimable)
+      { row_number: 5, title: "Board Dept Triage", description: "", department: "Operations", assignee: null, buddy: null, event_id: otherEvId, priority: "normal", due_date: "2027-02-05", is_claimable: true },
+      // Club-wide unassigned task opens to claim pool
+      { row_number: 6, title: "Club Wide Board Open", description: "", department: null, assignee: null, buddy: null, event_id: evId, priority: "normal", due_date: "2027-02-06", is_claimable: null },
+      // Invalid Board department -> skipped
+      { row_number: 7, title: "Invalid Board Dept", description: "", department: "Board", assignee: null, buddy: null, event_id: evId, priority: "normal", due_date: null, is_claimable: null },
+      // Dept/assignee mismatch -> skipped
+      { row_number: 8, title: "Mismatch Person", description: "", department: "Operations", assignee: "zz-t-web-mem", buddy: null, event_id: evId, priority: "normal", due_date: null, is_claimable: null },
+    ];
+
+    const res = await as("board", `select public.import_tasks_batch($1::jsonb) r`, [JSON.stringify(batch)]);
+    expect(res.ok).toBe(true);
+    const payload = res.rows[0].r as {
+      ok: boolean;
+      created: { row_number: number; task: { id: number; status: string; assignee: string | null; is_claimable: boolean } }[];
+      skipped: { row_number: number; stage: string; reason: string }[];
+    };
+    expect(payload.ok).toBe(true);
+    expect(payload.created.map((c) => c.row_number)).toEqual([2, 3, 5, 6]);
+    expect(payload.skipped.map((s) => s.row_number)).toEqual([4, 7, 8]);
+    expect(payload.skipped[0].stage).toBe("duplicate");
+    expect(payload.created.find((c) => c.row_number === 5)!.task.is_claimable).toBe(false);
+    expect(payload.created.find((c) => c.row_number === 6)!.task.is_claimable).toBe(true);
+
+    // Verify rolled-back intra-batch duplicate row 4 did NOT leave ghost audit_log entries
+    const auditGhost = await client.query(`select 1 from public.audit_log where entity = 'tasks' and detail ->> 'description' = 'Dup'`);
+    expect(auditGhost.rowCount).toBe(0);
+
+    // Plain non-coordinator creator/member, rank-0 stranger, anon, and >250 batch cap rejected
+    expect((await as("cmsCreator", `select public.import_tasks_batch('[]'::jsonb) r`)).rows[0].r.ok).toBe(false);
+    expect((await as("nobody", `select public.import_tasks_batch('[]'::jsonb) r`)).rows[0].r.ok).toBe(false);
+    expect((await as("anon", `select public.import_tasks_batch('[]'::jsonb)`)).ok).toBe(false);
+    const over250 = Array.from({ length: 251 }, (_, i) => ({ row_number: i + 1, title: `Over ${i}` }));
+    expect((await as("board", `select public.import_tasks_batch($1::jsonb) r`, [JSON.stringify(over250)])).rows[0].r.ok).toBe(false);
+
+    // Cancelled reopen conflict lock:
+    // 1. Cancel task created for row 2, re-import exact replacement, then verify old cancelled task cannot reopen!
+    const oldId = Number(payload.created.find((c) => c.row_number === 2)!.task.id);
+    expect((await as("board", `select public.review_task($1, 'cancel', 'Replaced') r`, [oldId])).rows[0].r.ok).toBe(true);
+    const reimport = await as(
+      "board",
+      `select public.import_tasks_batch($1::jsonb) r`,
+      [JSON.stringify([{ row_number: 1, title: "Batch Valid Open", description: "Replacement", department: "Web Development", assignee: "zz-t-web-mem", buddy: null, event_id: evId, priority: "high", due_date: "2027-02-01", is_claimable: null }])],
+    );
+    expect(reimport.rows[0].r.created).toHaveLength(1);
+    const conflictCheck = await as("board", `select public.get_reopen_conflict_task_id($1) r`, [oldId]);
+    expect(conflictCheck.rows[0].r.conflict).toBe(true);
+    expect(conflictCheck.rows[0].r.visible_id).toBe(Number(reimport.rows[0].r.created[0].task.id));
+    // Reopening old cancelled task is blocked!
+    const blockedReopen = await as("board", `select public.review_task($1, 'reopen', 'Try reopen') r`, [oldId]);
+    expect(blockedReopen.rows[0].r.ok).toBe(false);
+    expect(blockedReopen.rows[0].r.message).toMatch(/Cannot reopen/);
+    // Non-reopen-authorized member gets permission error (not conflict leak!)
+    const unauthReopen = await as("webMem", `select public.review_task($1, 'reopen', 'Try') r`, [oldId]);
+    expect(unauthReopen.rows[0].r.ok).toBe(false);
+    expect(unauthReopen.rows[0].r.message).toMatch(/permission/i);
+  });
 });
