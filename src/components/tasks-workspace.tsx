@@ -7,6 +7,7 @@ import {
   canClaimTask,
   canCreateAnyTask,
   canDirectAssignTask,
+  canImportTasks,
   canOpenToClaim,
   canSeeTaskTab,
   canShowInterest,
@@ -110,9 +111,19 @@ export function TasksWorkspace({
       <div className="space-y-2">
         <div className="flex flex-wrap items-baseline justify-between gap-3">
           <h1 className="text-3xl font-semibold">Tasks</h1>
-          <span className="bg-ink/10 px-2 py-1 font-mono text-xs uppercase tracking-wider text-ink">
-            {TASK_ROLE_LABEL[actor.taskRole]}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {canImportTasks(actor) && (
+              <Link
+                href="/tasks/import"
+                className="inline-flex h-8 items-center border-2 border-ink bg-paper px-3 text-xs font-medium transition-colors hover:bg-ink hover:text-paper"
+              >
+                Import tasks
+              </Link>
+            )}
+            <span className="bg-ink/10 px-2 py-1 font-mono text-xs uppercase tracking-wider text-ink">
+              {TASK_ROLE_LABEL[actor.taskRole]}
+            </span>
+          </div>
         </div>
         <p className="text-sm text-ink/70">{actorScopeSummary(actor, eventsById)}</p>
       </div>
