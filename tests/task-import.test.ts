@@ -1,4 +1,3 @@
-import * as XLSX from "xlsx";
 import { describe, expect, it } from "vitest";
 import {
   MAX_IMPORT_ROWS,
@@ -14,11 +13,9 @@ import {
   resolvePerson,
   resolvePriority,
   resolveTitle,
-  skippedRowsToCsv,
   skippedRowsToJson,
   validateImportRows,
 } from "@/lib/task-import";
-import { parseTaskSpreadsheet } from "@/lib/task-import-parse";
 import {
   allowedReviewDecisions,
   canReopenTask,
@@ -76,86 +73,6 @@ const makeTask = (over: Partial<TaskRow> = {}): TaskRow => ({
   created_at: "2026-12-20T10:00:00Z",
   updated_at: "2026-12-20T10:00:00Z",
   ...over,
-});
-
-describe("spreadsheet extraction (CSV & XLSX)", () => {
-  it("parses BOM-less UTF-8 CSV with markdown fences, LLM prose, preamble, and summary footer", () => {
-    const csvText = [
-      "Sure! Here are your tasks:",
-      "```csv",
-      "Task Name,Details,Vertical,PIC,Follow Up,Urgency,Deadline,Project,Open to Claim",
-      "\"- [ ] Design event banner — ₹500 budget\",\"Use café theme\",Creative & Comms,Indhra,Skandan,P1 - High,05/04/2027,Blind Build,no",
-      "",
-      "Setup check-in desk,,Operations,Samyuktha,,medium,20/05/2027,,",
-      "Total: 2 tasks",
-      "```",
-      "Let me know if you want any changes!",
-    ].join("\n");
-
-    const buf = Buffer.from(csvText, "utf8");
-    const parsed = parseTaskSpreadsheet(buf, "llm-tasks.csv");
-    expect(parsed.ok).toBe(true);
-    if (!parsed.ok) return;
-
-    expect(parsed.rows).toHaveLength(2);
-    expect(parsed.skippedBlankOrSummaryCount).toBe(1);
-    expect(parsed.rows[0]).toMatchObject({
-      title: "- [ ] Design event banner — ₹500 budget",
-      description: "Use café theme",
-      department: "Creative & Comms",
-      assignee: "Indhra",
-      buddy: "Skandan",
-      priority: "P1 - High",
-      due_date: "05/04/2027", // raw preserved, NOT flipped to US May 4!
-      event: "Blind Build",
-      is_claimable: "no",
-    });
-    expect(parsed.rows[1].due_date).toBe("20/05/2027");
-  });
-
-  it("extracts XLSX date serials cleanly without IST -1 day drift, handles 1904 dates, empty leading sheet, #REF!/#N/A, and sparse !ref", () => {
-    const wb = XLSX.utils.book_new();
-    // Sheet 1 is empty; Sheet 2 holds actual tasks
-    const emptyWs = XLSX.utils.aoa_to_sheet([]);
-    XLSX.utils.book_append_sheet(wb, emptyWs, "Instructions");
-
-    const ws = XLSX.utils.aoa_to_sheet([
-      ["Blind Build Launch Plan"],
-      ["Title", "Department", "Due Date", "Assignee", "Priority"],
-      ["Publish landing page", "Web Dev", 46482, "@silversouls226", "urgent"], // 46482 = 2027-04-05
-      ["Broken date row", "Operations", 0, "Samyuktha", "normal"],
-    ]);
-    // Set US m/d/yy date format on serial cell (SheetJS raw:false would print "4/5/27")
-    ws["C3"] = { t: "n", v: 46482, z: "m/d/yy" };
-    // Simulate Excel formula error tokens (#REF! and #N/A)
-    ws["C4"] = { t: "e", v: 0x17, w: "#REF!" };
-    ws["E4"] = { t: "e", v: 0x2a, w: "#N/A" };
-    // Simulate huge sparse Excel !ref range (1M rows)
-    ws["!ref"] = "A1:E1048576";
-    XLSX.utils.book_append_sheet(wb, ws, "Tasks");
-
-    const outBuf = XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer;
-    const parsed = parseTaskSpreadsheet(outBuf, "launch.xlsx");
-    expect(parsed.ok).toBe(true);
-    if (!parsed.ok) return;
-
-    expect(parsed.sheetName).toBe("Tasks");
-    expect(parsed.headerRowNumber).toBe(2);
-    expect(parsed.rows).toHaveLength(2);
-    expect(parsed.rows[0].due_date).toBe("2027-04-05");
-    expect(parsed.rows[1].due_date).toBe("#REF!");
-    expect(parsed.rows[1].priority).toBe(""); // #N/A cleaned to empty
-  });
-
-  it("rejects oversized or >MAX_IMPORT_ROWS row spreadsheets cleanly", () => {
-    const lines = ["Title"];
-    for (let i = 1; i <= MAX_IMPORT_ROWS + 1; i++) lines.push(`Task item #${i}`);
-    const res = parseTaskSpreadsheet(lines.join("\n"), "too-many.csv");
-    expect(res.ok).toBe(false);
-    if (!res.ok) expect(res.error).toContain(String(MAX_IMPORT_ROWS));
-
-    expect(parseTaskSpreadsheet("Title\nOk", "tasks.pdf").ok).toBe(false);
-  });
 });
 
 describe("LLM-tolerant field resolvers", () => {
@@ -343,7 +260,7 @@ describe("batch validation, permissions, 5-field duplicates, and cancelled reope
     expect(allowedReviewDecisions(boardActor, cancelled, profileMap, { allTasks: [cancelled, replacementClaimed] })).toEqual([]);
   });
 
-  it("builds explicit JSON LLM prompts and formula-safe skipped-row exports", () => {
+  it("builds explicit JSON LLM prompts and round-trip skipped-row JSON exports", () => {
     const promptGeneral = buildTaskImportLlmPrompt({
       events: [events[0]],
       profiles: roster,
@@ -367,36 +284,6 @@ describe("batch validation, permissions, 5-field duplicates, and cancelled reope
     });
     expect(promptCoord).toContain("clarifying questions first");
     expect(promptCoord).not.toContain('"General"');
-
-    const csv = skippedRowsToCsv([
-      {
-        row_number: 2,
-        title: "=HYPERLINK(\"http://evil\")",
-        stage: "permission",
-        reason: "Not coordinated",
-        raw: {
-          title: "=HYPERLINK(\"http://evil\")",
-          description: "",
-          department: "Operations",
-          assignee: "@samyuktha-21",
-          buddy: "",
-          priority: "normal",
-          due_date: "",
-          event: "Limitless",
-          is_claimable: "",
-        },
-      },
-    ]);
-    expect(csv).toContain("'=HYPERLINK");
-    expect(csv).toContain("'@samyuktha-21");
-
-    // Re-importing exported skipped CSV strips formula-escape apostrophes and ignores Skip Stage/Reason columns
-    const reParsed = parseTaskSpreadsheet(csv, "skipped-tasks.csv");
-    expect(reParsed.ok).toBe(true);
-    if (reParsed.ok) {
-      expect(reParsed.ignoredColumns).toEqual([]);
-      expect(reParsed.rows[0].assignee).toBe("@samyuktha-21");
-    }
 
     // Skipped-row JSON preserves raw blank title (instead of synthetic "Row #N") and round-trips cleanly
     const jsonExport = skippedRowsToJson([

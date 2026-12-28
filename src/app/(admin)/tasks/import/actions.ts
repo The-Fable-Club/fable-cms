@@ -13,8 +13,6 @@ import {
 } from "@/lib/tasks-db";
 import {
   buildDraftRowsFromParsed,
-  hasAllowedImportExtension,
-  MAX_IMPORT_FILE_BYTES,
   MAX_IMPORT_ROWS,
   MAX_JSON_PASTE_BYTES,
   parseTaskJson,
@@ -23,14 +21,10 @@ import {
   type DraftImportRow,
   type SkippedImportRecord,
 } from "@/lib/task-import";
-import { parseTaskSpreadsheet } from "@/lib/task-import-parse";
 
 export type ParseImportActionState = {
   ok: boolean;
   message: string | null;
-  filename?: string;
-  sheetName?: string;
-  headerRowNumber?: number;
   blockCount?: number;
   warnings?: string[];
   skippedBlankOrSummaryCount?: number;
@@ -43,83 +37,6 @@ export type CommitImportActionState = {
   created?: CreatedImportRecord[];
   skipped?: SkippedImportRecord[];
 };
-
-export async function parseTaskImportAction(
-  _prev: ParseImportActionState,
-  formData: FormData,
-): Promise<ParseImportActionState> {
-  const admin = await requireCan("read_tasks");
-  const [profiles, coordinators, events] = await Promise.all([
-    listTaskProfiles(),
-    listEventCoordinators(),
-    listTaskEvents(),
-  ]);
-  const actor = await getTaskActor(admin.username, admin.role, profiles, coordinators);
-
-  if (!canImportTasks(actor)) {
-    return { ok: false, message: "Only Board members can mass-import tasks right now." };
-  }
-
-  const file = formData.get("file");
-  if (!file || !(file instanceof File) || file.size === 0) {
-    return { ok: false, message: "Please choose a .csv or .xlsx file to upload." };
-  }
-  if (!hasAllowedImportExtension(file.name)) {
-    return { ok: false, message: "Unsupported file format. Please upload a .csv, .xlsx, .xls, or .ods file." };
-  }
-  if (file.size > MAX_IMPORT_FILE_BYTES) {
-    return {
-      ok: false,
-      message: `File is ${(file.size / 1_000_000).toFixed(2)} MB — max allowed size is ${(MAX_IMPORT_FILE_BYTES / 1_000_000).toFixed(0)} MB.`,
-    };
-  }
-
-  const canPickGeneral = actor.taskRole === "board" || actor.taskRole === "lead";
-  const rawDefaultEv = String(formData.get("default_event_id") ?? "").trim();
-  let defaultEventId: number | null = null;
-  if (rawDefaultEv !== "") {
-    const parsedId = Number(rawDefaultEv);
-    if (!Number.isInteger(parsedId) || parsedId <= 0 || !events.some((e) => e.id === parsedId)) {
-      return { ok: false, message: "Selected default event does not exist." };
-    }
-    if (!canPickGeneral && !actor.coordinatedEventIds.includes(parsedId)) {
-      return { ok: false, message: "You can only set an event you coordinate as the default event." };
-    }
-    defaultEventId = parsedId;
-  } else if (!canPickGeneral) {
-    const activeCoordEv = events.find((e) => actor.coordinatedEventIds.includes(e.id));
-    defaultEventId = activeCoordEv ? activeCoordEv.id : null;
-  }
-
-  let buffer: Buffer;
-  try {
-    buffer = Buffer.from(await file.arrayBuffer());
-  } catch (err) {
-    return { ok: false, message: `Could not read uploaded file: ${err instanceof Error ? err.message : String(err)}` };
-  }
-
-  const parsed = parseTaskSpreadsheet(buffer, file.name);
-  if (!parsed.ok) {
-    return { ok: false, message: parsed.error };
-  }
-
-  const rows = buildDraftRowsFromParsed(parsed.rows, {
-    defaultEventId,
-    profiles,
-    events,
-  });
-
-  return {
-    ok: true,
-    message: null,
-    filename: file.name,
-    sheetName: parsed.sheetName,
-    headerRowNumber: parsed.headerRowNumber,
-    warnings: parsed.warnings,
-    skippedBlankOrSummaryCount: parsed.skippedBlankOrSummaryCount,
-    rows,
-  };
-}
 
 export async function parseTaskJsonImportAction(
   _prev: ParseImportActionState,

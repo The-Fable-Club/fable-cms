@@ -1,8 +1,7 @@
 // Pure Task Manager mass-import normalizers, fuzzy resolvers, validation, duplicate detection,
-// resilient JSON parser, LLM prompt generator, and skipped-rows export.
-// Deliberately contains NO `xlsx` or server imports so it can run in both client components and unit tests.
+// resilient JSON parser, LLM prompt generator, and skipped-rows JSON export.
+// Deliberately contains NO server or DOM imports so it can run in both client components and unit tests.
 
-import { toCsv } from "@/lib/csv";
 import {
   canCreateTask,
   canSuggestCrossDept,
@@ -18,10 +17,8 @@ import {
   type TaskRow,
 } from "@/lib/tasks";
 
-export const MAX_IMPORT_FILE_BYTES = 4_000_000;
 export const MAX_JSON_PASTE_BYTES = 1_500_000;
 export const MAX_IMPORT_ROWS = 100;
-export const IMPORT_EXTENSIONS = [".csv", ".xlsx", ".xls", ".ods"] as const;
 
 export type ResolutionStatus = "exact" | "normalized" | "fuzzy" | "empty" | "ambiguous" | "invalid";
 
@@ -114,11 +111,6 @@ export type CreatedImportRecord = {
 
 const EXCEL_ERROR_RE = /^#(REF!|NAME\?|VALUE!|DIV\/0!|NUM!|NULL!|GETTING_DATA)$/i;
 const EXCEL_NA_RE = /^#N\/A$/i;
-
-export function hasAllowedImportExtension(filename: string): boolean {
-  const lower = filename.trim().toLowerCase();
-  return IMPORT_EXTENSIONS.some((ext) => lower.endsWith(ext));
-}
 
 export function cleanImportCell(raw: string): string {
   let s = String(raw ?? "").replace(/\u00a0/g, " ").trim();
@@ -2071,36 +2063,4 @@ export function skippedRowsToJson(skipped: readonly SkippedImportRecord[]): stri
     open_to_claim: s.raw?.is_claimable ?? "",
   }));
   return JSON.stringify({ skipped: items }, null, 2);
-}
-
-export function skippedRowsToCsv(skipped: readonly SkippedImportRecord[]): string {
-  const columns = [
-    "Title",
-    "Description",
-    "Department",
-    "Assignee",
-    "Buddy",
-    "Priority",
-    "Due Date",
-    "Event",
-    "Open to Claim",
-    "Row",
-    "Skip Stage",
-    "Skip Reason",
-  ];
-  const rows = skipped.map((s) => ({
-    Title: s.raw ? s.raw.title : s.title,
-    Description: s.raw?.description || "",
-    Department: s.raw?.department || "",
-    Assignee: s.raw?.assignee || "",
-    Buddy: s.raw?.buddy || "",
-    Priority: s.raw?.priority || "",
-    "Due Date": s.raw?.due_date || "",
-    Event: s.raw?.event || "",
-    "Open to Claim": s.raw?.is_claimable || "",
-    Row: s.row_number,
-    "Skip Stage": s.stage,
-    "Skip Reason": s.reason,
-  }));
-  return toCsv(columns, rows);
 }
