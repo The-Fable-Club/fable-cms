@@ -268,6 +268,10 @@ export function canCreateAnyTask(actor: TaskActor): boolean {
   return actor.taskRole === "board" || actor.taskRole === "lead" || actor.coordinatedEventIds.length > 0;
 }
 
+export function canImportTasks(actor: TaskActor): boolean {
+  return actor.taskRole === "board";
+}
+
 export function hasOversightTabs(actor: TaskActor): boolean {
   return actor.taskRole === "board" || actor.taskRole === "lead" || actor.coordinatedEventIds.length > 0;
 }
@@ -368,13 +372,51 @@ export function canManageTask(
   return false;
 }
 
+export function normalizeTaskTitle(title: string): string {
+  return title.replace(/\u00a0/g, " ").trim().replace(/\s+/g, " ");
+}
+
+/**
+ * Finds the earliest non-cancelled task matching a cancelled task on
+ * `(event_id, normalized_title, due_date, department)` with overlapping/unassigned assignee,
+ * matching `public.reopen_conflict_task_id` in migration 0024.
+ */
+export function findReopenConflictTask(
+  task: TaskRow,
+  allTasks: readonly TaskRow[],
+): TaskRow | null {
+  if (task.status !== "cancelled") return null;
+  const norm = normalizeTaskTitle(task.title).toLowerCase();
+  const cancelledAssignee = task.assignee?.toLowerCase() ?? null;
+  let best: TaskRow | null = null;
+  for (const t2 of allTasks) {
+    if (t2.id === task.id || t2.status === "cancelled") continue;
+    if (normalizeTaskTitle(t2.title).toLowerCase() !== norm) continue;
+    if ((t2.due_date ?? null) !== (task.due_date ?? null)) continue;
+    if ((t2.department ?? null) !== (task.department ?? null)) continue;
+    if ((t2.event_id ?? null) !== (task.event_id ?? null)) continue;
+    const otherPerson = (t2.assignee ?? t2.suggested_assignee)?.toLowerCase() ?? null;
+    const matchesAssignee =
+      cancelledAssignee === null ||
+      otherPerson === null ||
+      otherPerson === cancelledAssignee ||
+      t2.ever_assignees.some((u) => u.toLowerCase() === cancelledAssignee);
+    if (!matchesAssignee) continue;
+    if (!best || t2.id < best.id) best = t2;
+  }
+  return best;
+}
+
 /** Whether `actor` can reopen a `cancelled` task back to `open`. */
 export function canReopenTask(
   actor: TaskActor,
   task: TaskRow,
   profiles: ReadonlyMap<string, TaskProfile>,
+  opts?: { allTasks?: readonly TaskRow[]; hasConflict?: boolean },
 ): boolean {
   if (task.status !== "cancelled") return false;
+  if (opts?.hasConflict) return false;
+  if (opts?.allTasks && findReopenConflictTask(task, opts.allTasks) !== null) return false;
   if (actor.taskRole === "board") return true;
   if (isCoordinatorFor(actor, task.event_id)) return true;
   const me = actor.username.toLowerCase();
@@ -496,9 +538,10 @@ export function allowedReviewDecisions(
   actor: TaskActor,
   task: TaskRow,
   profiles: ReadonlyMap<string, TaskProfile>,
+  opts?: { allTasks?: readonly TaskRow[]; hasConflict?: boolean },
 ): ReviewDecision[] {
   if (task.status === "cancelled") {
-    return canReopenTask(actor, task, profiles) ? ["reopen"] : [];
+    return canReopenTask(actor, task, profiles, opts) ? ["reopen"] : [];
   }
   if (!canManageTask(actor, task, profiles)) return [];
   if (task.status === "open") return ["cancel"];

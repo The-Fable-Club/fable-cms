@@ -308,6 +308,7 @@ export function TaskDetailView({
   events,
   interests,
   updates,
+  reopenConflict,
 }: {
   task: TaskRow;
   actor: TaskActor;
@@ -315,6 +316,7 @@ export function TaskDetailView({
   events: TaskEventSummary[];
   interests: TaskInterestRow[];
   updates: TaskUpdateRow[];
+  reopenConflict?: { conflict: boolean; visibleId: number | null };
 }) {
   const today = todayIst();
   const profileMap = new Map(profiles.map((p) => [p.github_username.toLowerCase(), p]));
@@ -340,7 +342,9 @@ export function TaskDetailView({
     task.assignee === null &&
     task.suggested_assignee !== null &&
     (openToClaimAllowed || actor.taskRole === "board" || task.created_by.toLowerCase() === me);
-  const decisions = allowedReviewDecisions(actor, task, profileMap);
+  const decisions = allowedReviewDecisions(actor, task, profileMap, {
+    hasConflict: reopenConflict?.conflict ?? false,
+  });
   const showSubmit = canSubmitForReview(actor, task);
   const showRelease = canReleaseTask(actor, task);
   const showNoteForm = canAddTaskNote(actor, task, profileMap);
@@ -436,7 +440,24 @@ export function TaskDetailView({
       )}
       {task.status === "cancelled" && (
         <p role="status" className="border-2 border-dashed border-ink bg-paper-raised p-4 text-sm">
-          This task is cancelled and cannot be edited unless reopened back to open.
+          {reopenConflict?.conflict ? (
+            <>
+              This cancelled task is locked and cannot be reopened because a matching non-cancelled task
+              {reopenConflict.visibleId ? (
+                <>
+                  {" "}
+                  (
+                  <Link href={`/tasks/${reopenConflict.visibleId}`} className="underline underline-offset-4 hover:text-clay-deep">
+                    #{reopenConflict.visibleId}
+                  </Link>
+                  )
+                </>
+              ) : null}{" "}
+              already exists.
+            </>
+          ) : (
+            "This task is cancelled and cannot be edited unless reopened back to open."
+          )}
         </p>
       )}
 

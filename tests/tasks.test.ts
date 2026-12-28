@@ -9,10 +9,12 @@ import {
   canCreateAnyTask,
   canCreateTask,
   canDirectAssignTask,
+  canImportTasks,
   canManageTask,
   canOpenToClaim,
   canReleaseTask,
   canReopenTask,
+  findReopenConflictTask,
   canSeeTaskTab,
   canShowBuddyInterest,
   canShowInterest,
@@ -189,6 +191,10 @@ describe("dept triage (Show Interest vs Claim) & creation permissions", () => {
   });
 
   it("event coordinator narrows assignees when a dept is selected, excludes self when in another dept", () => {
+    expect(canImportTasks(board)).toBe(true);
+    expect(canImportTasks(webLead)).toBe(false);
+    expect(canImportTasks(coordMem)).toBe(false);
+    expect(canImportTasks(webMem)).toBe(false);
     expect(canCreateAnyTask(coordMem)).toBe(true);
     expect(canCreateAnyTask(webMem)).toBe(false);
     expect(canCreateTask(coordMem, { eventId: 10, department: "Operations", assignee: "ops-mem" }, profiles).ok).toBe(true);
@@ -294,6 +300,7 @@ describe("management, review, self-close lock, reopen & immutability", () => {
     expect(canReopenTask(coordMem, cancelled, profiles)).toBe(true); // coordinator of event 10
     expect(canReopenTask(webMem, cancelled, profiles)).toBe(false);
     expect(allowedReviewDecisions(board, cancelled, profiles)).toEqual(["reopen"]);
+    expect(findReopenConflictTask(cancelled, [cancelled])).toBeNull();
   });
 });
 
