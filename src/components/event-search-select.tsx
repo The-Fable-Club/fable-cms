@@ -15,10 +15,14 @@ type Props = {
   name: string;
   label?: string;
   events: TaskEventSummary[];
+  value?: string;
   defaultValue?: string;
   allowGeneral?: boolean;
   generalLabel?: string;
   placeholder?: string;
+  compact?: boolean;
+  minimal?: boolean;
+  topAction?: { value: string; label: string };
   today?: string;
   onValueChange?: (eventId: string) => void;
 };
@@ -31,10 +35,14 @@ export function EventSearchSelect({
   name,
   label,
   events,
+  value: controlledValue,
   defaultValue = "",
   allowGeneral = true,
   generalLabel = "General / Club-wide (no event)",
   placeholder = "Search events by name…",
+  compact = false,
+  minimal = false,
+  topAction,
   today = todayIst(),
   onValueChange,
 }: Props) {
@@ -43,7 +51,8 @@ export function EventSearchSelect({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
-  const [value, setValue] = useState(defaultValue);
+  const [internalValue, setInternalValue] = useState(defaultValue);
+  const value = controlledValue !== undefined ? controlledValue : internalValue;
 
   const selectedEvent = useMemo(
     () => (value ? events.find((e) => String(e.id) === value) ?? null : null),
@@ -62,12 +71,13 @@ export function EventSearchSelect({
 
   const selectableValues = useMemo(() => {
     const items: string[] = [];
+    if (topAction && !query.trim()) items.push(topAction.value);
     if (allowGeneral && !query.trim()) items.push("");
     for (const g of EVENT_GROUPS) {
       for (const ev of grouped[g]) items.push(String(ev.id));
     }
     return items;
-  }, [allowGeneral, query, grouped]);
+  }, [topAction, allowGeneral, query, grouped]);
 
   const selectableIdxByValue = useMemo(() => {
     const map = new Map<string, number>();
@@ -88,7 +98,9 @@ export function EventSearchSelect({
     });
 
   function pick(next: string) {
-    setValue(next);
+    if (controlledValue === undefined) {
+      setInternalValue(next);
+    }
     setOpen(false);
     setQuery("");
     setRawIdx(0);
@@ -96,14 +108,17 @@ export function EventSearchSelect({
   }
 
   const selectedGroup = selectedEvent ? eventGroupFor(selectedEvent, today) : null;
-  const triggerText = selectedEvent
-    ? `${selectedEvent.title}${selectedGroup && selectedGroup !== "open" ? ` (${EVENT_GROUP_LABEL[selectedGroup].toLowerCase().replace(/s$/, "")})` : ""}`
-    : allowGeneral
-      ? generalLabel
-      : "Select an event…";
+  const triggerText =
+    topAction && value === topAction.value
+      ? topAction.label
+      : selectedEvent
+        ? `${selectedEvent.title}${selectedGroup && selectedGroup !== "open" ? ` (${EVENT_GROUP_LABEL[selectedGroup].toLowerCase().replace(/s$/, "")})` : ""}`
+        : allowGeneral
+          ? generalLabel
+          : "Select an event…";
 
   return (
-    <div ref={rootRef} className="relative" onKeyDown={handleMenuKeyDown}>
+    <div ref={rootRef} className="relative w-full min-w-0" onKeyDown={handleMenuKeyDown}>
       {label && (
         <label htmlFor={buttonId} className="block font-mono text-xs uppercase tracking-widest text-ink/60">
           {label}
@@ -114,20 +129,29 @@ export function EventSearchSelect({
         ref={triggerRef}
         id={buttonId}
         type="button"
+        title={triggerText}
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => toggleMenu(0)}
         onKeyDown={handleTriggerKeyDown}
-        className="mt-1 flex h-11 w-full items-center justify-between gap-2 border-2 border-ink bg-paper px-3 text-left text-sm"
+        className={`${label ? "mt-1" : ""} flex w-full min-w-0 items-center justify-between gap-2 text-left transition-colors ${
+          minimal
+            ? "h-8 border-b border-ink/25 bg-transparent px-1.5 text-xs hover:border-ink/60 focus:border-ink focus:bg-paper-raised focus:outline-none"
+            : `${compact ? "h-9 px-2.5 text-xs" : "h-11 px-3 text-sm"} border-2 border-ink bg-paper`
+        }`}
       >
-        <span className={`truncate ${selectedEvent ? "text-ink" : "text-ink/75"}`}>{triggerText}</span>
-        <span aria-hidden="true" className="font-mono text-xs text-ink/60">
+        <span className={`min-w-0 flex-1 truncate ${selectedEvent ? "text-ink" : "text-ink/70"}`}>{triggerText}</span>
+        <span aria-hidden="true" className="shrink-0 font-mono text-[0.65rem] text-ink/60">
           {open ? "▲" : "▼"}
         </span>
       </button>
 
       {open && (
-        <div className="absolute left-0 right-0 z-30 mt-1 border-2 border-ink bg-paper shadow-[4px_4px_0_0_var(--color-ink)]">
+        <div
+          className={`absolute left-0 z-50 mt-1 border-2 border-ink bg-paper shadow-[4px_4px_0_0_var(--color-ink)] ${
+            compact || minimal ? "w-[17rem] max-w-[calc(100vw-2rem)]" : "right-0"
+          }`}
+        >
           <div className="border-b-2 border-ink p-2">
             <input
               ref={searchRef}
@@ -143,6 +167,34 @@ export function EventSearchSelect({
             />
           </div>
           <div role="listbox" className="max-h-64 overflow-y-auto text-sm">
+            {topAction && !query.trim() && (() => {
+              const idx = selectableIdxByValue.get(topAction.value) ?? -1;
+              const isHighlighted = idx >= 0 && idx === activeIdx;
+              const isSelected = value === topAction.value;
+              return (
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  data-dropdown-active={isHighlighted ? "true" : undefined}
+                  onMouseEnter={() => {
+                    if (idx >= 0) setRawIdx(idx);
+                  }}
+                  onClick={() => pick(topAction.value)}
+                  className={`flex w-full items-center justify-between border-b border-ink/15 px-3 py-2 text-left transition-colors ${
+                    isSelected
+                      ? isHighlighted
+                        ? "bg-clay-deep text-paper"
+                        : "bg-ink text-paper"
+                      : isHighlighted
+                        ? "bg-paper-raised ring-2 ring-inset ring-ink"
+                        : "hover:bg-paper-raised"
+                  }`}
+                >
+                  <span>{topAction.label}</span>
+                </button>
+              );
+            })()}
             {allowGeneral && !query.trim() && (() => {
               const idx = selectableIdxByValue.get("") ?? -1;
               const isHighlighted = idx >= 0 && idx === activeIdx;

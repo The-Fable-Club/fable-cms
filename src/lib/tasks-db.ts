@@ -148,8 +148,37 @@ export async function getTaskActor(
 
 export async function listVisibleTasks(): Promise<TaskRow[]> {
   const supabase = await createClient();
-  const { data } = await supabase.from("tasks").select("*").order("id", { ascending: false });
-  return ((data ?? []) as Record<string, unknown>[]).map(normalizeTask);
+  const PAGE_SIZE = 1000;
+  const all: Record<string, unknown>[] = [];
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await supabase
+      .from("tasks")
+      .select("*")
+      .order("id", { ascending: false })
+      .range(from, from + PAGE_SIZE - 1);
+    if (error || !data || data.length === 0) break;
+    all.push(...(data as Record<string, unknown>[]));
+    if (data.length < PAGE_SIZE) break;
+  }
+  return all.map(normalizeTask);
+}
+
+export async function getReopenConflictInfo(
+  taskId: number,
+): Promise<{ conflict: boolean; visibleId: number | null }> {
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("get_reopen_conflict_task_id", { p_task_id: taskId });
+  if (error || !data || typeof data !== "object") {
+    return { conflict: false, visibleId: null };
+  }
+  const payload = data as { conflict?: unknown; visible_id?: unknown };
+  const conflict = Boolean(payload.conflict);
+  const visibleId = typeof payload.visible_id === "number" && Number.isInteger(payload.visible_id)
+    ? payload.visible_id
+    : payload.visible_id != null && Number.isInteger(Number(payload.visible_id))
+      ? Number(payload.visible_id)
+      : null;
+  return { conflict, visibleId };
 }
 
 export async function getVisibleTaskById(taskId: number): Promise<TaskRow | null> {

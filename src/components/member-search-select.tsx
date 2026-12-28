@@ -8,10 +8,14 @@ type Props = {
   name: string;
   label?: string;
   profiles: TaskProfile[];
+  value?: string;
   defaultValue?: string;
   emptyLabel?: string;
   placeholder?: string;
   disabled?: boolean;
+  compact?: boolean;
+  minimal?: boolean;
+  topAction?: { value: string; label: string };
   exclude?: readonly string[];
   /** Optional map of lowercase `github_username` -> small muted reason shown while greyed out & non-clickable. */
   disabledReasons?: ReadonlyMap<string, string>;
@@ -27,10 +31,14 @@ export function MemberSearchSelect({
   name,
   label,
   profiles,
+  value: controlledValue,
   defaultValue = "",
   emptyLabel,
   placeholder = "Search by name, @username, or department…",
   disabled = false,
+  compact = false,
+  minimal = false,
+  topAction,
   exclude = [],
   disabledReasons,
   resetOnPick = false,
@@ -41,7 +49,8 @@ export function MemberSearchSelect({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
-  const [value, setValue] = useState(defaultValue.toLowerCase());
+  const [internalValue, setInternalValue] = useState(defaultValue.toLowerCase());
+  const value = controlledValue !== undefined ? controlledValue.toLowerCase() : internalValue;
 
   const excludeSet = useMemo(() => new Set(exclude.map((x) => x.toLowerCase())), [exclude]);
 
@@ -76,13 +85,14 @@ export function MemberSearchSelect({
 
   const selectableValues = useMemo(() => {
     const items: string[] = [];
+    if (topAction && !query.trim()) items.push(topAction.value.toLowerCase());
     if (emptyLabel !== undefined) items.push("");
     for (const p of filtered) {
       const u = p.github_username.toLowerCase();
       if (!disabledReasons?.has(u)) items.push(u);
     }
     return items;
-  }, [emptyLabel, filtered, disabledReasons]);
+  }, [topAction, emptyLabel, filtered, disabledReasons, query]);
 
   const selectableIdxByValue = useMemo(() => {
     const map = new Map<string, number>();
@@ -105,21 +115,32 @@ export function MemberSearchSelect({
   function pick(next: string) {
     const clean = next.toLowerCase();
     if (clean && disabledReasons?.has(clean)) return;
-    setValue(resetOnPick ? "" : clean);
+    if (controlledValue === undefined) {
+      setInternalValue(resetOnPick ? "" : clean);
+    }
     setOpen(false);
     setQuery("");
     setRawIdx(0);
     onValueChange?.(clean);
   }
 
-  const buttonText = selectedProfile
-    ? `${selectedProfile.display_name || `@${selectedProfile.github_username}`}${selectedProfile.department ? ` · ${selectedProfile.department}` : selectedProfile.task_role === "board" ? " · Board" : ""}`
-    : value
-      ? `@${value} (no longer in the list)`
-      : emptyLabel ?? "Select a member…";
+  const topActionVal = topAction?.value.toLowerCase() ?? null;
+  const fullButtonText =
+    topAction && topActionVal !== null && value === topActionVal
+      ? topAction.label
+      : selectedProfile
+        ? `${selectedProfile.display_name || `@${selectedProfile.github_username}`}${selectedProfile.department ? ` · ${selectedProfile.department}` : selectedProfile.task_role === "board" ? " · Board" : ""}`
+        : value
+          ? `@${value} (no longer in the list)`
+          : emptyLabel ?? "Select a member…";
+
+  const buttonText =
+    minimal && selectedProfile && !(topAction && topActionVal !== null && value === topActionVal)
+      ? selectedProfile.display_name || `@${selectedProfile.github_username}`
+      : fullButtonText;
 
   return (
-    <div ref={rootRef} className="relative" onKeyDown={handleMenuKeyDown}>
+    <div ref={rootRef} className="relative w-full min-w-0" onKeyDown={handleMenuKeyDown}>
       {label && (
         <label htmlFor={inputId} className="block font-mono text-xs uppercase tracking-widest text-ink/60">
           {label}
@@ -130,21 +151,30 @@ export function MemberSearchSelect({
         ref={triggerRef}
         id={inputId}
         type="button"
+        title={fullButtonText}
         disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => toggleMenu(0)}
         onKeyDown={handleTriggerKeyDown}
-        className="mt-1 flex h-11 w-full items-center justify-between gap-2 border-2 border-ink bg-paper px-3 text-left text-sm disabled:cursor-not-allowed disabled:opacity-50"
+        className={`${label ? "mt-1" : ""} flex w-full min-w-0 items-center justify-between gap-2 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+          minimal
+            ? "h-8 border-b border-ink/25 bg-transparent px-1.5 text-xs hover:border-ink/60 focus:border-ink focus:bg-paper-raised focus:outline-none"
+            : `${compact ? "h-9 px-2.5 text-xs" : "h-11 px-3 text-sm"} border-2 border-ink bg-paper`
+        }`}
       >
-        <span className={`truncate ${selectedProfile ? "text-ink" : "text-ink/60"}`}>{buttonText}</span>
-        <span aria-hidden="true" className="font-mono text-xs text-ink/60">
+        <span className={`min-w-0 flex-1 truncate ${selectedProfile ? "text-ink" : "text-ink/65"}`}>{buttonText}</span>
+        <span aria-hidden="true" className="shrink-0 font-mono text-[0.65rem] text-ink/60">
           {open ? "▲" : "▼"}
         </span>
       </button>
 
       {open && (
-        <div className="absolute left-0 right-0 z-30 mt-1 border-2 border-ink bg-paper shadow-[4px_4px_0_0_var(--color-ink)]">
+        <div
+          className={`absolute left-0 z-50 mt-1 border-2 border-ink bg-paper shadow-[4px_4px_0_0_var(--color-ink)] ${
+            compact || minimal ? "w-[17rem] max-w-[calc(100vw-2rem)]" : "right-0"
+          }`}
+        >
           <div className="border-b-2 border-ink p-2">
             <input
               ref={searchRef}
@@ -160,6 +190,34 @@ export function MemberSearchSelect({
             />
           </div>
           <ul role="listbox" className="max-h-60 overflow-y-auto divide-y divide-ink/15 text-sm">
+            {topAction && topActionVal !== null && !query.trim() && (() => {
+              const idx = selectableIdxByValue.get(topActionVal) ?? -1;
+              const isHighlighted = idx >= 0 && idx === activeIdx;
+              const isSelected = value === topActionVal;
+              return (
+                <li role="option" aria-selected={isSelected}>
+                  <button
+                    type="button"
+                    data-dropdown-active={isHighlighted ? "true" : undefined}
+                    onMouseEnter={() => {
+                      if (idx >= 0) setRawIdx(idx);
+                    }}
+                    onClick={() => pick(topActionVal)}
+                    className={`flex w-full items-center justify-between px-3 py-2 text-left transition-colors ${
+                      isSelected
+                        ? isHighlighted
+                          ? "bg-clay-deep text-paper"
+                          : "bg-ink text-paper"
+                        : isHighlighted
+                          ? "bg-paper-raised ring-2 ring-inset ring-ink"
+                          : "hover:bg-paper-raised"
+                    }`}
+                  >
+                    <span>{topAction.label}</span>
+                  </button>
+                </li>
+              );
+            })()}
             {emptyLabel !== undefined && (() => {
               const idx = selectableIdxByValue.get("") ?? -1;
               const isHighlighted = idx >= 0 && idx === activeIdx;

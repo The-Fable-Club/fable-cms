@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import { TaskDetailView } from "@/components/task-detail-view";
 import { requireCan } from "@/lib/auth";
 import {
+  getReopenConflictInfo,
   getTaskActor,
   getVisibleTaskById,
   listEventCoordinators,
@@ -29,7 +30,10 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
 
   if (!task) notFound();
 
-  const actor = await getTaskActor(admin.username, admin.role, profiles, coordinators);
+  const [actor, reopenConflict] = await Promise.all([
+    getTaskActor(admin.username, admin.role, profiles, coordinators),
+    task.status === "cancelled" ? getReopenConflictInfo(taskId) : Promise.resolve({ conflict: false, visibleId: null }),
+  ]);
 
   return (
     <TaskDetailView
@@ -39,6 +43,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
       events={events}
       interests={interests}
       updates={updates}
+      reopenConflict={reopenConflict}
     />
   );
 }

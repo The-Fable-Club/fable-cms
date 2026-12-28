@@ -33,6 +33,11 @@ const csp = [
 // prerender/caching features that suit the public site.
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  experimental: {
+    serverActions: {
+      bodySizeLimit: "5mb",
+    },
+  },
   async headers() {
     return [
       {
