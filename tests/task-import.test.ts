@@ -521,8 +521,10 @@ describe("parseTaskJson", () => {
     }
   });
 
-  it("supports department-keyed wrappers, prototype-safe keys, nested values, and per-row type errors", () => {
-    const raw = `{
+  it("supports department-keyed wrappers, stray {} in prose, top-level event inheritance, prototype-safe keys, nested values, and per-row type errors", () => {
+    const raw = `Note: empty {} entries and [] notes in prose are ignored cleanly!
+    {
+      "event": "Blind Build",
       "__proto__": { "polluted": "yes" },
       "constructor": { "polluted": "yes" },
       "Operations": [
@@ -558,6 +560,7 @@ describe("parseTaskJson", () => {
     expect(res.skippedBlankOrSummaryCount).toBe(1);
     expect(res.rows).toHaveLength(4);
     expect(res.rows[0].rowNumber).toBe(1);
+    expect(res.rows[0].event).toBe("Blind Build");
     expect(res.rows[0].department).toBe("Operations");
     expect(res.rows[0].assignee).toBe("@samyuktha-21");
     expect(res.rows[1].assignee).toBe("Samyuktha");

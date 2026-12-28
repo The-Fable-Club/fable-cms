@@ -1845,8 +1845,25 @@ export function parseTaskJson(rawInput: string): ParseJsonResult {
   const collectedItems: { obj: Record<string, unknown>; fallback: Partial<Record<ImportFieldKey, string>> }[] = [];
   let validTaskBlocks = 0;
 
+  const extractRootFallback = (
+    root: Record<string, unknown>,
+    skipKey?: string,
+  ): Partial<Record<ImportFieldKey, string>> => {
+    const fallback: Partial<Record<ImportFieldKey, string>> = {};
+    for (const key of Object.keys(root)) {
+      if (key === skipKey || Array.isArray(root[key])) continue;
+      const mapped = JSON_KEY_ALIASES.get(cleanJsonKey(key));
+      if (mapped && (mapped === "event" || mapped === "department" || mapped === "priority" || mapped === "due_date")) {
+        const ext = extractNestedString(root[key], mapped);
+        if (ext.ok && ext.text.trim()) fallback[mapped] = cleanImportCell(ext.text);
+      }
+    }
+    return fallback;
+  };
+
   for (const root of parsedBlocks) {
     if (Array.isArray(root)) {
+      if (root.length === 0 && parsedBlocks.length > 1) continue;
       if (root.length > 0 && root.every((x) => typeof x === "number")) {
         // Ignore stray prose bracket numbers like [12] when multiple blocks exist
         if (parsedBlocks.length > 1) continue;
@@ -1864,20 +1881,14 @@ export function parseTaskJson(rawInput: string): ParseJsonResult {
     }
 
     if (isPlainRecord(root)) {
+      if (Object.keys(root).length === 0 && parsedBlocks.length > 1) continue;
+
       const wrapperKey = JSON_WRAPPER_ARRAY_KEYS.find(
         (k) => Object.hasOwn(root, k) && Array.isArray(root[k]),
       );
       if (wrapperKey) {
         validTaskBlocks++;
-        const fallback: Partial<Record<ImportFieldKey, string>> = {};
-        for (const key of Object.keys(root)) {
-          if (key === wrapperKey) continue;
-          const mapped = JSON_KEY_ALIASES.get(cleanJsonKey(key));
-          if (mapped && (mapped === "event" || mapped === "department" || mapped === "priority" || mapped === "due_date")) {
-            const ext = extractNestedString(root[key], mapped);
-            if (ext.ok && ext.text.trim()) fallback[mapped] = cleanImportCell(ext.text);
-          }
-        }
+        const fallback = extractRootFallback(root, wrapperKey);
         const arr = root[wrapperKey] as unknown[];
         for (const item of arr) {
           if (isPlainRecord(item)) {
@@ -1896,16 +1907,17 @@ export function parseTaskJson(rawInput: string): ParseJsonResult {
         continue;
       }
 
-      // Department-keyed or Part-keyed wrapper: { "Operations": [...], "Finance": [...] } or { "Part 1": [...] }
+      // Department-keyed or Part-keyed wrapper: { "event": "...", "Operations": [...], "Finance": [...] }
       const arrayEntries = Object.entries(root).filter(([, v]) => Array.isArray(v));
       if (arrayEntries.length > 0) {
         validTaskBlocks++;
+        const baseFallback = extractRootFallback(root);
         for (const [groupKey, groupVal] of arrayEntries) {
           const deptCheck = resolveDepartment(groupKey);
           const fallback: Partial<Record<ImportFieldKey, string>> =
             deptCheck.status !== "invalid" && deptCheck.value !== null
-              ? { department: deptCheck.value }
-              : {};
+              ? { ...baseFallback, department: deptCheck.value }
+              : { ...baseFallback };
           for (const item of groupVal as unknown[]) {
             if (isPlainRecord(item)) {
               collectedItems.push({ obj: item, fallback });
